@@ -4,6 +4,7 @@ import com.mimiclone.fips203.decaps.DecapsulationException;
 import com.mimiclone.fips203.decaps.Decapsulator;
 import com.mimiclone.fips203.decaps.mlkem.MLKEMDecapsulator;
 import com.mimiclone.fips203.encaps.Encapsulation;
+import com.mimiclone.fips203.encaps.EncapsulationException;
 import com.mimiclone.fips203.encaps.Encapsulator;
 import com.mimiclone.fips203.encaps.mlkem.MLKEMEncapsulator;
 import com.mimiclone.fips203.key.DecapsulationKey;
@@ -173,7 +174,12 @@ public class MimicloneFIPS203 implements FIPS203 {
      * @return A {@code SharedSecretKey}
      */
     @Override
-    public Encapsulation encapsulate(EncapsulationKey key) {
+    public Encapsulation encapsulate(EncapsulationKey key) throws EncapsulationException {
+
+        // CHECK -> Encapsulation Key Length
+        if (key.getBytes().length != parameterSet.getEncapsulationKeyLength()) {
+            throw new EncapsulationException("Encapsulation Key has incorrect Length");
+        }
 
         // Generate 32 bytes of securely random entropy
         byte[] m = new byte[32];

@@ -47,9 +47,15 @@ public class FIPS203Tests {
         // Ensure the KeyPair object is not null
         assertNotNull(keyPair);
 
+        // Check the key pair
+        fips203MlKem.checkKeyPair(keyPair);
+
         // Get the EncapsulationKey
         EncapsulationKey encapsulationKey = keyPair.getEncapsulationKey();
         assertNotNull(encapsulationKey);
+
+        // Check the EncapsulationKey
+        fips203MlKem.checkEncapsulationKey(encapsulationKey);
 
         // Validate the encapsulation key bytes
         byte[] encapsulationKeyBytes = encapsulationKey.getBytes();
@@ -59,6 +65,9 @@ public class FIPS203Tests {
         // Validate the decapsulation key
         DecapsulationKey decapsulationKey = keyPair.getDecapsulationKey();
         assertNotNull(decapsulationKey);
+
+        // Check the DecapsulationKey
+        fips203MlKem.checkDecapsulationKey(decapsulationKey);
 
         // Validate the decapsulation key bytes
         byte[] decapsulationKeyBytes = decapsulationKey.getBytes();

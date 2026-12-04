@@ -2,6 +2,7 @@ package com.mimiclone.fips203;
 
 import com.mimiclone.fips203.decaps.DecapsulationException;
 import com.mimiclone.fips203.encaps.Encapsulation;
+import com.mimiclone.fips203.encaps.EncapsulationException;
 import com.mimiclone.fips203.key.DecapsulationKey;
 import com.mimiclone.fips203.key.EncapsulationKey;
 import com.mimiclone.fips203.key.KeyPair;
@@ -45,7 +46,7 @@ public interface FIPS203 {
      * @param key An {@link EncapsulationKey} instance
      * @return An {@link Encapsulation} instance wrapping a {@link SharedSecretKey} and {@link CipherText}
      */
-    Encapsulation encapsulate(EncapsulationKey key);
+    Encapsulation encapsulate(EncapsulationKey key) throws EncapsulationException;
 
     /**
      * Implementation of the Decaps algorithm as specified in the FIPS203 Specification
