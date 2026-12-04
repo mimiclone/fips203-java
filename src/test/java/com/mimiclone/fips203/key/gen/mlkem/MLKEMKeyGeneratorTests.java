@@ -49,7 +49,7 @@ public class MLKEMKeyGeneratorTests {
         MLKEMKeyPairGenerator mlKemKeyGen = MLKEMKeyPairGenerator.create(params);
 
         // Print header
-        System.out.printf("%n[Test Case %d] using %s Parameter Set:%n", testCase.getTcId(), params.getName());
+        System.out.printf("%n[Test Case %d] using %s Parameter Set", testCase.getTcId(), params.getName());
 
         // Inputs
         byte[] inputD = HexFormat.of().parseHex((String) testCase.getValues().get("d"));

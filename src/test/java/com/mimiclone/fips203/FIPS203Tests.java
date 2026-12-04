@@ -47,9 +47,15 @@ public class FIPS203Tests {
         // Ensure the KeyPair object is not null
         assertNotNull(keyPair);
 
+        // Check the key pair
+        fips203MlKem.checkKeyPair(keyPair);
+
         // Get the EncapsulationKey
         EncapsulationKey encapsulationKey = keyPair.getEncapsulationKey();
         assertNotNull(encapsulationKey);
+
+        // Check the EncapsulationKey
+        fips203MlKem.checkEncapsulationKey(encapsulationKey);
 
         // Validate the encapsulation key bytes
         byte[] encapsulationKeyBytes = encapsulationKey.getBytes();
@@ -59,6 +65,9 @@ public class FIPS203Tests {
         // Validate the decapsulation key
         DecapsulationKey decapsulationKey = keyPair.getDecapsulationKey();
         assertNotNull(decapsulationKey);
+
+        // Check the DecapsulationKey
+        fips203MlKem.checkDecapsulationKey(decapsulationKey);
 
         // Validate the decapsulation key bytes
         byte[] decapsulationKeyBytes = decapsulationKey.getBytes();
@@ -255,10 +264,17 @@ public class FIPS203Tests {
         String encodedEncapsKey = encoder.encodeToString(keyPair.getEncapsulationKey().getBytes());
         String encodedDecapsKey = encoder.encodeToString(keyPair.getDecapsulationKey().getBytes());
         System.out.println("Base64 Encoded EncapsKey Length: " + encodedEncapsKey.length());
+        System.out.println("Base64 Encoded EncapsKey: " + encodedEncapsKey);
         System.out.println("Base64 Encoded DecapsKey Length: " + encodedDecapsKey.length());
+        System.out.println("Base64 Encoded DecapsKey: " + encodedDecapsKey);
 
         // Validate Encapsulation
         Encapsulation encapsulation = validateEncapsulation(fips203MlKem1024, keyPair.getEncapsulationKey());
+
+        CipherText cipherText = encapsulation.getCipherText();
+        String encodedCipherText = encoder.encodeToString(cipherText.getBytes());
+        System.out.println("Base64 Encoded CipherText Length: " + encodedCipherText.length());
+        System.out.println("Base64 Encoded CipherText: " + encodedCipherText);
 
         // Validate Decapsulation
         SharedSecretKey sharedSecretKey = validateDecapsulation(
@@ -269,6 +285,7 @@ public class FIPS203Tests {
 
         String encodedSharedSecretKey = encoder.encodeToString(sharedSecretKey.getBytes());
         System.out.println("Base64 Encoded SharedSecretKey Length: " + encodedSharedSecretKey.length());
+        System.out.println("Base64 Encoded SharedSecretKey: " + encodedSharedSecretKey);
 
         // Validate shared secret was unchanged at the byte level
         assertArrayEquals(encapsulation.getSharedSecretKey().getBytes(), sharedSecretKey.getBytes());

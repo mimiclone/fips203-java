@@ -65,31 +65,107 @@ Simply call the generateKeyPair() method from the interface.
 ```
 
 ### Encapsulation
-Call the encapsulate() method from the interface and pass it the encapsulation key.  The resulting
-Encapsulation object contains both a SharedSecretKey and a CipherText.  The SharedSecretKey is a 32-byte
+Call the `encapsulate()` method from the interface and pass it the encapsulation key.  The resulting
+`Encapsulation` object contains both a `SharedSecretKey` and a `CipherText`.  The `SharedSecretKey` is a 32-byte
 value that should be kept safe on the platform and can be used with any 256-bit cipher such as AES-256.
-The CipherText is an encrypted value that can be shared across the network and will allow someone with
-a matching DecapsulationKey to derive the same shared secret.
+The `CipherText` is an encrypted value that can be shared across the network and will allow someone with
+a matching `DecapsulationKey` to derive the same shared secret.
 
 ```java
     import com.mimiclone.fips203.encaps.Encapsulation;
+    import com.mimiclone.fips203.message.CipherText;
+    import com.mimiclone.fips203.key.SharedSecretKey;
     
+    // Encapsulate
     Encapsulation encapsulation = fips203.encapsulate(keyPair.getEncapsulationKey());
+    
+    // Extract components
+    CipherText cipherText = encapsulation.getCipherText();
+    SharedSecretKey sharedSecretKey = encapsulation.getSharedSecretKey();
+
+    // Retrieve a copy of the raw byte[] arrays
+    byte[] rawCipherText = cipherText.getBytes();
+    byte[] rawSharedSecretKey = sharedSecretKey.getBytes();
+    
+    // TODO: Your code to store the shared secret and send the cipherText over the wire
+    
+    // Destroy the in-memory shared secret key
+    // NOTE: If you made a copy of the raw bytes of the key with `getBytes()`, this will not remove the copy
+    sharedSecretKey.destroy();
+    
 ```
 
 ### Decapsulation
-Call the decapsulate() method from the interface and pass in a DecapsulationKey and CipherText.  The DecapsulationKey
+Call the `decapsulate()` method from the interface and pass in a DecapsulationKey and CipherText.  The DecapsulationKey
 must match the EncapsulationKey that was used to generate the CipherText.  In almost all cases this CipherText will
 be received over a network as raw bytes and will need to be wrapped in an MLKEMCipherText instance before use.
 
 ```java
     import com.mimiclone.fips203.key.DecapsulationKey;
+    import com.mimiclone.fips203.key.SharedSecretKey;
+    import com.mimiclone.fips203.decaps.Decapsulation;
     import com.mimiclone.fips203.message.CipherText;
     
     // TODO: Your code to receive the cipherText bytes from a client on the network.
     
-    CipherText cipherText = MLKEMCipherText.create(cipherTextBytes);
-    Encapsulation encapsulation = fips203.encapsulate(keyPair.getEncapsulationKey(keyPair.getDecapsulationKey(), cipherText));
+    // Wrap the raw bytes in a `CypherText` object
+    CipherText cipherText = MLKEMCipherText.fromBytes(rawCipherTextBytes);
+    
+    // Recover the SharedSecretKey from the CipherText using the matching DecapsulationKey
+    SharedSecretKey sharedSecretKey = fips203.decapsulate(keyPair.getDecapsulationKey(), cipherText);
+    
+    // Retrieve a copy of the raw byte[] array
+    byte[] rawSharedSecretKey = sharedSecretKey.getBytes();
+    
+    // Destroy the original wrapped key
+    sharedSecretKey.destroy();
+    
+    // TODO: Your code to encrypt or decrypt something with the key (using AES-256 or compatible symmetric cypher)
+    
+```
+
+### Key Checks
+If you are receiving an `EncapsulationKey` or `DecapsulationKey` from an external source, you can create these objects
+from a `byte[]` array and run them through the keypair checks.
+
+```java
+
+    // TODO: Receive rawEncapsKeyBytes and/or rawDecapsKeyBytes
+    
+    // Create the `EncapsulationKey` from bytes
+    EncapsulationKey encapsulationKey = MLKEMEncapsulationKey.fromBytes(rawEncapsKeyBytes);
+
+    // Perform a key check
+    try {
+        fips203.checkEncapsulationKey(encapsulationKey);
+    } catch (KeyPairCheckException e) {
+        // TODO: Handle an encapsulation key check failure
+    }
+    
+    // Create the `DecapsulationKey` from bytes
+    DecapsulationKey decapsulationKey = MLKEMDecapsulationKey.fromBytes(rawDecapsKeyBytes);
+    
+    // Perform a key check
+    try {
+        fips203.checkDecapsulationKey(decapsulationKey);
+    } catch (KeyPairCheckException e) {
+        // TODO: Handle a decapsulation key check failure
+    }
+    
+    // NOTE: If you have both keys, you can also wrap a `KeyPair` and perform a pairwise check
+
+    // Create the `KeyPair` from bytes
+    KeyPair keyPair = MLKEMKeyPair.fromBytes(rawEncapsKeyBytes, rawDecapsKeyBytes);
+    
+    // Perform the key check
+    // NOTE: This will perform the same checks as `checkEncapsulationKey()` and `checkDecapsulationKey()` as well as
+    //       perform a pairwise check to ensure the two keys match.
+    try {
+        fips203.checkKeyPair(keyPair);
+    } catch (KeyPairCheckException e) {
+        // TODO: Handle a keypair check failure
+    }
+
 ```
 
 # NOTES
@@ -113,6 +189,9 @@ that SHAKE128 and SHAKE256 operate on bit strings.  So for our purposes, we have
 out all the shenanigans and implemented SHAKE128 and SHAKE256 to operate directly on bytes.
 This makes the implementation significantly cleaner, simpler and easier to understand, but
 also guarantees that this code cannot be certified to adhere to the standard in its current form.
+
+Also, please note that until very recently, the JDK did not support direct control of memory in such a way that
+secure erasure can actually be performed.  There is now (starting with JDK 25) an FFM module in an LTS release that can be used to guarantee memory is securely erased, but it is not currently used by this implementation.  Be aware that passing around raw `byte[]` strings (while still a common practice in Java applications), means that the garbage collector can retain copies of secret key material even if you call `destroy()` or overwrite arrays.  We will at some point update this library to use the recent FFM module, but that will set a requirement of JDK 25 to compile the library.
 
 # Resources
 
