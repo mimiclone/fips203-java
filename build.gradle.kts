@@ -6,8 +6,10 @@ plugins {
     id("com.google.cloud.artifactregistry.gradle-plugin") version "2.2.0"
 }
 
+val semver = "1.0.1"
+
 group = "com.mimiclone"
-version = "1.0.1-SNAPSHOT"
+version = "$semver-SNAPSHOT"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -27,21 +29,27 @@ idea {
 }
 
 publishing {
+
     publications {
         create<MavenPublication>("fips203-java") {
             groupId = "com.mimiclone"
             artifactId = "fips203-java"
-            version = "1.0.0"
+            version = semver
             from(components["java"])
         }
     }
 
     repositories {
-        maven {
-            name = "mimiclone-prod-maven-repo"
-            url = uri("artifactregistry://us-west2-maven.pkg.dev/mimiclone-prod/mimiclone-prod-maven-repo")
+        val internalName = providers.gradleProperty("internalName")
+        val internalUrl = providers.gradleProperty("internalRepoUrl")
+        if (internalName.isPresent && internalUrl.isPresent) {
+            maven {
+                name = internalName.get()
+                url = uri(internalUrl.get())
+            }
         }
     }
+
 }
 
 configurations {
@@ -51,10 +59,16 @@ configurations {
 }
 
 repositories {
-    maven {
-        name = "mimiclone-prod-maven-repo"
-        url = uri("artifactregistry://us-west2-maven.pkg.dev/mimiclone-prod/mimiclone-prod-maven-repo")
+
+    val internalName = providers.gradleProperty("internalName")
+    val internalUrl = providers.gradleProperty("internalRepoUrl")
+    if (internalName.isPresent && internalUrl.isPresent) {
+        maven {
+            name = internalName.get()
+            url = uri(internalUrl.get())
+        }
     }
+
     mavenLocal()
     mavenCentral()
 }

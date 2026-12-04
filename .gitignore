@@ -33,3 +33,7 @@ replay_pid*
 gradlew
 gradlew.bat
 /build
+
+# Environment Files
+.env
+.env.*
