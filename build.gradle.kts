@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.mimiclone"
-version = "1.0.0-SNAPSHOT"
+version = "1.0.1-SNAPSHOT"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -65,7 +65,7 @@ dependencies {
     testAnnotationProcessor("org.projectlombok:lombok:1.18.34")
     testCompileOnly("org.projectlombok:lombok:1.18.34")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
-    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.17.0")
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.18.12")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

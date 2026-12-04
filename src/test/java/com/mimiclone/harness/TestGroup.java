@@ -1,6 +1,5 @@
 package com.mimiclone.harness;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 import java.util.ArrayList;
@@ -13,8 +12,7 @@ public class TestGroup {
     private String testType;
     private String parameterSet;
     private String function;
-    private String ek;
-    private String dk;
+    private String keyFormat;
     private List<TestCase> tests = new ArrayList<>();
 
 }

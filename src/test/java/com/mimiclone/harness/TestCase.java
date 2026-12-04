@@ -2,7 +2,6 @@ package com.mimiclone.harness;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import lombok.Data;
-import lombok.Setter;
 
 import java.util.HashMap;
 import java.util.Map;

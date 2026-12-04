@@ -69,7 +69,10 @@ public class MLKEMDecapsulatorTests {
         CipherText cipherText = MLKEMCipherText.create(inputC);
 
         // Generate the encapsulation
-        SharedSecretKey sharedSecretKey = mlKemDecapsulator.decapsulate(decapsulationKey, cipherText);
+        SharedSecretKey sharedSecretKey = mlKemDecapsulator.decapsulate(
+                decapsulationKey,
+                cipherText
+        );
 
         assertNotNull(sharedSecretKey);
         assertNotNull(sharedSecretKey.getBytes());
@@ -101,10 +104,6 @@ public class MLKEMDecapsulatorTests {
                 System.out.printf("Group %d using %s Parameter Set:%n", testGroup.getTgId(), params.getName());
                 for (TestCase testCase : testGroup.getTests()) {
 
-                    // Load shared ek and dk from group level
-                    testCase.getValues().put("ek", testGroup.getEk());
-                    testCase.getValues().put("dk", testGroup.getDk());
-
                     // Execute test case
                     execTestCase(params, testCase);
 
@@ -126,10 +125,6 @@ public class MLKEMDecapsulatorTests {
                 System.out.printf("Group %d using %s Parameter Set:%n", testGroup.getTgId(), params.getName());
                 for (TestCase testCase : testGroup.getTests()) {
 
-                    // Load shared ek and dk from group level
-                    testCase.getValues().put("ek", testGroup.getEk());
-                    testCase.getValues().put("dk", testGroup.getDk());
-
                     // Execute test case
                     execTestCase(params, testCase);
 
@@ -150,10 +145,6 @@ public class MLKEMDecapsulatorTests {
             ) {
                 System.out.printf("Group %d using %s Parameter Set:%n", testGroup.getTgId(), params.getName());
                 for (TestCase testCase : testGroup.getTests()) {
-
-                    // Load shared ek and dk from group level
-                    testCase.getValues().put("ek", testGroup.getEk());
-                    testCase.getValues().put("dk", testGroup.getDk());
 
                     // Execute test case
                     execTestCase(params, testCase);
