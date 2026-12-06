@@ -1,12 +1,13 @@
-package com.mimiclone.fips203.transform;
+package com.mimiclone.fips203.transform.mlkem;
 
 import com.mimiclone.fips203.ParameterSet;
 import com.mimiclone.fips203.reduce.Reducer;
+import com.mimiclone.fips203.reduce.ReductionException;
 import com.mimiclone.fips203.reduce.barrett.BarrettReducer;
+import com.mimiclone.fips203.transform.Transformer;
+import com.mimiclone.fips203.transform.TransformerException;
 import lombok.RequiredArgsConstructor;
 
-import java.util.List;
-import java.util.stream.IntStream;
 
 @RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
 public class MLKEMTransformer implements Transformer {
@@ -16,13 +17,13 @@ public class MLKEMTransformer implements Transformer {
 
     private static final int INPUT_OUTPUT_LENGTH = 256;
 
-    final int[] transformLenVals = {
+    private static final int[] transformLenVals = {
             128, 64, 64, 32, 32, 32, 32, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
             8, 8, 8, 4, 4, 4, 4,4, 4, 4, 4, 4, 4, 4, 4,4, 4, 4, 4, 4, 4, 4, 4,4, 4, 4, 4,4, 4, 4, 4,4, 4, 4, 4,
             2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
             2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
     };
-    final int[] transformStartVals = {
+    private static final int[] transformStartVals = {
             0, 0, 128, 0, 64, 128, 192, 0, 32, 64, 96, 128, 160, 192, 224, 0, 16, 32, 48, 64, 80, 96, 112, 128,
             144, 160, 176, 192, 208, 224, 240, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120,
             128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 0, 4, 8, 12, 16, 20,
@@ -30,7 +31,7 @@ public class MLKEMTransformer implements Transformer {
             120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168, 172, 176, 180, 184, 188, 192, 196,
             200, 204, 208, 212, 216, 220, 224, 228, 232, 236, 240, 244, 248, 252
     };
-    final int[] transformZetaVals = {
+    private static final int[] transformZetaVals = {
             1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746, 296, 2447, 1339,
             1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821, 289, 331, 3253, 1756, 1197,
             2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915, 2319, 1435, 807, 452, 1438, 2868, 1534,
@@ -41,13 +42,13 @@ public class MLKEMTransformer implements Transformer {
             2154
     };
 
-    final int[] inverseLenVals = {
+    private static final int[] inverseLenVals = {
             2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
             2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4,
             4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8, 8,
             8, 8, 8, 8, 8, 8, 8, 8, 16, 16, 16, 16, 16, 16, 16, 16, 32, 32, 32, 32, 64, 64, 128
     };
-    final int[] inverseStartVals = {
+    private static final int[] inverseStartVals = {
             0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96, 100,
             104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168, 172, 176, 180, 184,
             188, 192, 196, 200, 204, 208, 212, 216, 220, 224, 228, 232, 236, 240, 244, 248, 252, 0, 8, 16, 24, 32,
@@ -55,7 +56,7 @@ public class MLKEMTransformer implements Transformer {
             216, 224, 232, 240, 248, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 0, 32,
             64, 96, 128, 160, 192, 224, 0, 64, 128, 192, 0, 128, 0
     };
-    final int[] inverseZetaVals = {
+    private static final int[] inverseZetaVals = {
             2154, 885, 2935, 2110, 1029, 1874, 1212, 1722, 886, 2775, 2150, 1143, 1026, 403, 1092, 2804, 2594, 2466,
             561, 2099, 757, 2773, 319, 1063, 1645, 2090, 2549, 375, 3220, 2037, 2298, 1584, 641, 268, 2337, 733,
             2388, 2437, 2308, 939, 2687, 1461, 952, 1847, 1789, 2789, 1651, 1703, 3050, 3015, 2156, 756, 233, 3281,
@@ -73,7 +74,7 @@ public class MLKEMTransformer implements Transformer {
      * These values are used in the implementation of Algorithm 11 when multiplying polynomial
      * coefficient matrices in NTT space.
      */
-    final int[] nttGammaVals = {
+    private static final int[] nttGammaVals = {
             17, -17, 2761, -2761, 583, -583, 2649, -2649,
             1637, -1637, 723, -723, 2288, -2288, 1100, -1100,
             1409, -1409, 2662, -2662, 3281, -3281, 233, -233,
@@ -95,30 +96,75 @@ public class MLKEMTransformer implements Transformer {
     public static MLKEMTransformer create(ParameterSet parameterSet) {
         return new MLKEMTransformer(
                 parameterSet,
-                BarrettReducer.create(parameterSet)
+                BarrettReducer.create(parameterSet.getQ())
         );
+    }
+
+    /**
+     * Reduces {@code a} mod q, translating the reducer's {@link ReductionException} into this component's
+     * {@link TransformerException}.
+     */
+    private int reduce(int a) throws TransformerException {
+        try {
+            return reducer.reduce(a);
+        } catch (ReductionException e) {
+            throw new TransformerException(e.getMessage());
+        }
+    }
+
+    /** Checks that {@code poly} is a non-null polynomial of 256 coefficients (shape only; public). */
+    private static void checkPolynomial(int[] poly, String name) {
+        if (poly == null || poly.length != INPUT_OUTPUT_LENGTH) {
+            throw new TransformerException("%s must be an array of %d int values".formatted(name, INPUT_OUTPUT_LENGTH));
+        }
+    }
+
+    /** Checks that {@code vector} is a non-empty vector of {@code expectedLength} polynomials (or any length if -1). */
+    private static void checkVector(int[][] vector, int expectedLength, String name) {
+        if (vector == null || vector.length == 0 || (expectedLength >= 0 && vector.length != expectedLength)) {
+            throw new TransformerException("%s has the wrong number of polynomials".formatted(name));
+        }
+        for (int[] poly : vector) {
+            checkPolynomial(poly, name);
+        }
+    }
+
+    /** Checks that {@code matrix} is a non-empty rectangular matrix of polynomials and returns its column count. */
+    private static int checkMatrix(int[][][] matrix, String name) {
+        if (matrix == null || matrix.length == 0 || matrix[0] == null || matrix[0].length == 0) {
+            throw new TransformerException("%s must be a non-empty matrix of polynomials".formatted(name));
+        }
+        int cols = matrix[0].length;
+        for (int[][] row : matrix) {
+            checkVector(row, cols, name);
+        }
+        return cols;
     }
 
     private void validateInput(int[] input) {
 
         int q = parameterSet.getQ();
 
-        // Validate input is correct length
+        // Validate input is correct length (public)
         if (input == null || input.length != INPUT_OUTPUT_LENGTH) {
-            throw new IllegalArgumentException("Input must be an array of %d long values".formatted(INPUT_OUTPUT_LENGTH));
+            throw new TransformerException("Input must be an array of %d int values".formatted(INPUT_OUTPUT_LENGTH));
         }
 
-        // Validate input has properly bounded values in modulo q
-        List<Integer> incorrectIndexes = IntStream.range(0, input.length)
-                .filter(i -> input[i] < 0 || input[i] > q)
-                .boxed().toList();
-        if (!incorrectIndexes.isEmpty()) {
-            throw new IllegalArgumentException("Input values at the following indexes were not in modulo %d: %s".formatted(q, incorrectIndexes));
+        // Validate every coefficient is in [0, q). Coefficients may be secret, so this accumulates a
+        // sign bit across the whole array (no short-circuit, no per-element branch) and branches only
+        // once, on the aggregate. The error message deliberately does not say which indexes failed.
+        // (The previous check allowed input[i] == q, an off-by-one.)
+        int outOfRange = 0;
+        for (int value : input) {
+            outOfRange |= value | (q - 1 - value);
+        }
+        if (outOfRange < 0) {
+            throw new TransformerException("Input values must be in [0, %d)".formatted(q));
         }
     }
 
     @Override
-    public int[] transform(int[] input) {
+    public int[] transform(int[] input) throws TransformerException {
 
         // Validate the input
         validateInput(input);
@@ -141,9 +187,9 @@ public class MLKEMTransformer implements Transformer {
 
             // Core transform loop
             for (int j = start; j < start + len; j++) {
-                int t = reducer.reduce(zeta * result[j + len]);
-                result[j + len] = reducer.reduce(result[j] - t);
-                result[j] = reducer.reduce(result[j] + t);
+                int t = reduce(zeta * result[j + len]);
+                result[j + len] = reduce(result[j] - t);
+                result[j] = reduce(result[j] + t);
             }
         }
 
@@ -152,7 +198,7 @@ public class MLKEMTransformer implements Transformer {
     }
 
     @Override
-    public int[] inverse(int[] input) {
+    public int[] inverse(int[] input) throws TransformerException {
 
         // Validate the input
         validateInput(input);
@@ -176,8 +222,8 @@ public class MLKEMTransformer implements Transformer {
             // Core inverse transform loop
             for (int j = start; j < start + len; j++) {
                 int t = result[j];
-                result[j] = reducer.reduce(t + result[j + len]);
-                result[j + len] = reducer.reduce(zeta * (result[j + len] - t));
+                result[j] = reduce(t + result[j + len]);
+                result[j + len] = reduce(zeta * (result[j + len] - t));
             }
         }
 
@@ -185,7 +231,7 @@ public class MLKEMTransformer implements Transformer {
         for (int i = 0; i < result.length; i++) {
 
             // NOTE: The magic number 3303 is defined in the FIPS203 spec as 128^-1.
-            result[i] = reducer.reduce(result[i] * 3303);
+            result[i] = reduce(result[i] * 3303);
 
         }
 
@@ -195,9 +241,10 @@ public class MLKEMTransformer implements Transformer {
     }
 
     @Override
-    public int[][] matrixMultiply(int[][][] a, int[][] b) {
+    public int[][] matrixMultiply(int[][][] a, int[][] b) throws TransformerException {
+        int aCols = checkMatrix(a, "Matrix");
+        checkVector(b, aCols, "Vector");
         int aRows = a.length;
-        int aCols = a[0].length;
 
         int[][] product = new int[aRows][256];
 
@@ -205,7 +252,7 @@ public class MLKEMTransformer implements Transformer {
             for (int j = 0; j < aCols; j++) {
                 int[] nttProduct = multiplyNTTs(a[i][j], b[j]);
                 for (int k = 0; k < 256; k++) {
-                    product[i][k] = reducer.reduce(product[i][k] + nttProduct[k]);
+                    product[i][k] = reduce(product[i][k] + nttProduct[k]);
                 }
             }
         }
@@ -214,7 +261,10 @@ public class MLKEMTransformer implements Transformer {
     }
 
     @Override
-    public int[][] matrixAdd(int[][] a, int[][] b) {
+    public int[][] matrixAdd(int[][] a, int[][] b) throws TransformerException {
+
+        checkVector(a, -1, "Left operand");
+        checkVector(b, a.length, "Right operand");
 
         int rows = a.length;
         int cols = a[0].length;
@@ -224,7 +274,7 @@ public class MLKEMTransformer implements Transformer {
         for (int i = 0; i < rows; i++) {
             sum[i] = new int[cols];
             for (int j = 0; j < cols; j++) {
-                sum[i][j] = reducer.reduce(a[i][j] + b[i][j]);
+                sum[i][j] = reduce(a[i][j] + b[i][j]);
             }
         }
 
@@ -233,12 +283,14 @@ public class MLKEMTransformer implements Transformer {
     }
 
     @Override
-    public int[][][] matrixTranspose(int[][][] a) {
+    public int[][][] matrixTranspose(int[][][] a) throws TransformerException {
+
+        checkMatrix(a, "Matrix");
 
         int rows = a.length;
         int cols = a[0].length;
 
-        int[][][] transpose = new int[rows][cols][];
+        int[][][] transpose = new int[cols][rows][];
 
         for (int i = 0; i < rows; i++) {
             for (int j = 0; j < cols; j++) {
@@ -250,15 +302,12 @@ public class MLKEMTransformer implements Transformer {
     }
 
     @Override
-    public int[] multiplyNTTs(int[] fHat, int[] gHat) {
+    public int[] multiplyNTTs(int[] fHat, int[] gHat) throws TransformerException {
 
-        // Compiler validation of input
-        assert fHat != null;
-        assert fHat.length == 256;
-
-        // Compiler validation of input
-        assert gHat != null;
-        assert gHat.length == 256;
+        // Validate input lengths (public). These were `assert` statements, which are disabled by default.
+        if (fHat == null || fHat.length != INPUT_OUTPUT_LENGTH || gHat == null || gHat.length != INPUT_OUTPUT_LENGTH) {
+            throw new TransformerException("NTT operands must be arrays of %d int values".formatted(INPUT_OUTPUT_LENGTH));
+        }
 
         int[] hHat = new int[256];
 
@@ -280,18 +329,18 @@ public class MLKEMTransformer implements Transformer {
     }
 
     @Override
-    public int[] baseCaseMultiply(int a0, int a1, int b0, int b1, int gamma) {
+    public int[] baseCaseMultiply(int a0, int a1, int b0, int b1, int gamma) throws TransformerException {
 
         // Calculate c0
-        int a0b0 = reducer.reduce(a0 * b0);
-        int a1b1 = reducer.reduce(a1 * b1);
-        int a1b1gamma = reducer.reduce(a1b1 * gamma);
-        int c0 = reducer.reduce(a0b0 + a1b1gamma);
+        int a0b0 = reduce(a0 * b0);
+        int a1b1 = reduce(a1 * b1);
+        int a1b1gamma = reduce(a1b1 * gamma);
+        int c0 = reduce(a0b0 + a1b1gamma);
 
         // Calculate c1
-        int a0b1 = reducer.reduce(a0 * b1);
-        int a1b0 = reducer.reduce(a1 * b0);
-        int c1 = reducer.reduce(a0b1 + a1b0);
+        int a0b1 = reduce(a0 * b1);
+        int a1b0 = reduce(a1 * b0);
+        int c1 = reduce(a0b1 + a1b0);
 
         // Return compound result
         return new int[]{c0, c1};
@@ -299,31 +348,37 @@ public class MLKEMTransformer implements Transformer {
     }
 
     @Override
-    public int[] vectorTransposeMultiply(int[][] a, int[][] b) {
+    public int[] vectorTransposeMultiply(int[][] a, int[][] b) throws TransformerException {
+        checkVector(a, -1, "Left operand");
+        checkVector(b, a.length, "Right operand");
         int[] product = new int[parameterSet.getN()];
         for (var i = 0; i < a.length; i++) {
             var nttProduct = multiplyNTTs(a[i], b[i]);
             for (var j = 0; j < parameterSet.getN(); j++) {
-                product[j] = (product[j] + nttProduct[j]) % parameterSet.getQ();
+                product[j] = reduce(product[j] + nttProduct[j]);
             }
         }
         return product;
     }
 
     @Override
-    public int[] arrayAdd(int[] a, int[] b) {
+    public int[] arrayAdd(int[] a, int[] b) throws TransformerException {
+        checkPolynomial(a, "Left operand");
+        checkPolynomial(b, "Right operand");
         int[] sum = new int[a.length];
         for (int i = 0; i < a.length; i++) {
-            sum[i] = reducer.reduce(a[i] + b[i]);
+            sum[i] = reduce(a[i] + b[i]);
         }
         return sum;
     }
 
     @Override
-    public int[] arraySubtract(int[] a, int[] b) {
+    public int[] arraySubtract(int[] a, int[] b) throws TransformerException {
+        checkPolynomial(a, "Left operand");
+        checkPolynomial(b, "Right operand");
         int[] difference = new int[a.length];
         for (int i = 0; i < a.length; i++) {
-            difference[i] = reducer.reduce(a[i] - b[i]);
+            difference[i] = reduce(a[i] - b[i]);
         }
         return difference;
     }

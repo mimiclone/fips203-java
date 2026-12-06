@@ -18,6 +18,9 @@ import com.mimiclone.fips203.key.gen.KeyPairGeneration;
 import com.mimiclone.fips203.key.gen.KeyPairGenerationException;
 import com.mimiclone.fips203.key.gen.mlkem.MLKEMKeyPairGenerator;
 import com.mimiclone.fips203.message.CipherText;
+import com.mimiclone.fips203.validate.InputValidationException;
+import com.mimiclone.fips203.validate.InputValidator;
+import com.mimiclone.fips203.validate.mlkem.MLKEMInputValidator;
 
 import java.security.DrbgParameters;
 import java.security.NoSuchAlgorithmException;
@@ -28,7 +31,16 @@ import static com.mimiclone.CryptoUtils.zero;
 
 public class MimicloneFIPS203 implements FIPS203 {
 
-    public static FIPS203 create(ParameterSet params) {
+    /**
+     * Creates an ML-KEM instance for the given parameter set.
+     *
+     * @throws FIPS203Exception if {@code params} is null, or the platform cannot provide the required
+     *         DRBG or hash algorithms
+     */
+    public static FIPS203 create(ParameterSet params) throws FIPS203Exception {
+        if (params == null) {
+            throw new FIPS203Exception("Parameter Set must not be null");
+        }
         return new MimicloneFIPS203(params);
     }
 
@@ -42,6 +54,7 @@ public class MimicloneFIPS203 implements FIPS203 {
     private final KeyPairGeneration keyPairGenerator;
     private final Encapsulator encapsulator;
     private final Decapsulator decapsulator;
+    private final InputValidator inputValidator;
 
     private MimicloneFIPS203(ParameterSet parameterSet) {
 
@@ -64,17 +77,27 @@ public class MimicloneFIPS203 implements FIPS203 {
             throw new FIPS203Exception(e.getMessage());
         }
 
-        // Initialize the Key Pair Checker
-        this.keyPairChecker = MLKEMKeyPairChecker.create(parameterSet, secureRandom);
+        try {
 
-        // Initialize the Key Pair Generator
-        this.keyPairGenerator = MLKEMKeyPairGenerator.create(parameterSet);
+            // Initialize the Key Pair Checker
+            this.keyPairChecker = MLKEMKeyPairChecker.create(parameterSet, secureRandom);
 
-        // Initialize the Encapsulator
-        this.encapsulator = MLKEMEncapsulator.create(parameterSet);
+            // Initialize the Key Pair Generator
+            this.keyPairGenerator = MLKEMKeyPairGenerator.create(parameterSet);
 
-        // Initialize the Decapsulator
-        this.decapsulator = MLKEMDecapsulator.create(parameterSet);
+            // Initialize the Encapsulator
+            this.encapsulator = MLKEMEncapsulator.create(parameterSet);
+
+            // Initialize the Decapsulator
+            this.decapsulator = MLKEMDecapsulator.create(parameterSet);
+
+            // Initialize the FIPS 203 Section 7 input validator used by encapsulate() and decapsulate()
+            this.inputValidator = MLKEMInputValidator.create(parameterSet);
+
+        } catch (KeyPairCheckException | KeyPairGenerationException | EncapsulationException
+                 | DecapsulationException | InputValidationException e) {
+            throw new FIPS203Exception(e.getMessage());
+        }
 
     }
 
@@ -168,17 +191,28 @@ public class MimicloneFIPS203 implements FIPS203 {
 
     /**
      * Implements Algorithm 20 (ML-KEM.Encaps) of the FIPS203 Specification.
-     * This generates 32-bytes of entropy and passes it along to the internal implementation.
+     * <p>
+     * Runs the encapsulation key checks that FIPS 203 Section 7.2 requires (type check and modulus check)
+     * before encapsulating, then generates 32 bytes of entropy and passes them to the internal
+     * implementation.
      *
      * @param key An {@code EncapsulationKey} instance.
-     * @return A {@code SharedSecretKey}
+     * @return An {@code Encapsulation} with the shared secret key and ciphertext
+     * @throws EncapsulationException if {@code key} is null or fails a Section 7.2 check
      */
     @Override
     public Encapsulation encapsulate(EncapsulationKey key) throws EncapsulationException {
 
-        // CHECK -> Encapsulation Key Length
-        if (key.getBytes().length != parameterSet.getEncapsulationKeyLength()) {
-            throw new EncapsulationException("Encapsulation Key has incorrect Length");
+        // CHECK -> Encapsulation Key present
+        if (key == null) {
+            throw new EncapsulationException("Encapsulation Key must not be null");
+        }
+
+        // CHECK -> FIPS 203 Section 7.2: Encapsulation Key type check and modulus check
+        try {
+            inputValidator.checkEncapsulationKey(key.getBytes());
+        } catch (InputValidationException e) {
+            throw new EncapsulationException(e.getMessage());
         }
 
         // Generate 32 bytes of securely random entropy
@@ -187,36 +221,58 @@ public class MimicloneFIPS203 implements FIPS203 {
 
         // The spec requires a null check here for m, but Java is designed such that this isn't possible.
 
-        // Perform the encapsulation
-        Encapsulation encapsulation = encapsulator.encapsulate(key, m); // LAST USE: m
-
-        // ZERO: m
-        zero(m);
-
-        // Return wrapped result value
-        return encapsulation;
+        try {
+            // Perform the encapsulation
+            return encapsulator.encapsulate(key, m); // LAST USE: m
+        } finally {
+            // ZERO: m
+            zero(m);
+        }
 
     }
 
     /**
      * Implements Algorithm 21 (ML-KEM.Decaps) of the FIPS203 Specification.
-     * No randomness is generated so this is a simple pass-through to the internal implementation.
+     * <p>
+     * Runs the input checks that FIPS 203 Section 7.3 requires (ciphertext type check, decapsulation key
+     * type check and hash check) before decapsulating. No randomness is generated.
+     * <p>
+     * A ciphertext of the correct length is never rejected with an exception. If it is invalid, it goes
+     * through implicit rejection and yields a pseudorandom shared secret, as Algorithm 18 specifies.
      *
      * @param key A {@code DecapsulationKey} instance
      * @param cipherText A {@code CipherText} instance
      * @return A {@code SharedSecretKey} instance
+     * @throws DecapsulationException if either argument is null, the ciphertext has the wrong length, or the
+     *         decapsulation key fails a Section 7.3 check
      */
     @Override
     public SharedSecretKey decapsulate(DecapsulationKey key, CipherText cipherText) throws DecapsulationException {
 
-        // CHECK -> Decapsulation Key Length
-        if (key.getBytes().length != parameterSet.getDecapsulationKeyLength()) {
-            throw new DecapsulationException("Decapsulation Key has incorrect Length");
+        // CHECK -> Inputs present
+        if (key == null) {
+            throw new DecapsulationException("Decapsulation Key must not be null");
+        }
+        if (cipherText == null) {
+            throw new DecapsulationException("CipherText must not be null");
         }
 
-        // CHECK -> CipherText Length
-        if (cipherText.getBytes().length != parameterSet.getCiphertextLength()) {
-            throw new DecapsulationException("CipherText has incorrect Length");
+        // CHECK -> FIPS 203 Section 7.3 step 1: CipherText type check
+        try {
+            inputValidator.checkCipherText(cipherText.getBytes());
+        } catch (InputValidationException e) {
+            throw new DecapsulationException(e.getMessage());
+        }
+
+        // CHECK -> FIPS 203 Section 7.3 steps 2 and 3: Decapsulation Key type check and hash check
+        byte[] dk = key.getBytes();
+        try {
+            inputValidator.checkDecapsulationKey(dk);
+        } catch (InputValidationException e) {
+            throw new DecapsulationException(e.getMessage());
+        } finally {
+            // ZERO: local copy of the decapsulation key
+            zero(dk);
         }
 
         // DECAPSULATE -> CipherText with Decapsulation Key

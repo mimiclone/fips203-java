@@ -1,23 +1,57 @@
+// Internal publishing/resolution through Google Artifact Registry is opt-in.
+// The plugin is only put on the build classpath (and applied) when the
+// `internalRepoUrl` Gradle property uses the `artifactregistry://` scheme, so
+// public consumers of this library never need to resolve it.
+buildscript {
+    val internalRepoUrl = project.findProperty("internalRepoUrl") as String?
+    if (internalRepoUrl?.startsWith("artifactregistry://") == true) {
+        repositories {
+            gradlePluginPortal()
+        }
+        dependencies {
+            classpath("com.google.cloud.artifactregistry:artifactregistry-gradle-plugin:2.2.0")
+        }
+    }
+}
+
 plugins {
     java
     idea
     `java-library`
     `maven-publish`
-    id("com.google.cloud.artifactregistry.gradle-plugin") version "2.2.0"
 }
 
-val semver = "1.0.1"
+val internalName = providers.gradleProperty("internalName")
+val internalUrl = providers.gradleProperty("internalRepoUrl")
+val useInternalRepo = internalName.isPresent && internalUrl.isPresent
+
+if (internalUrl.orNull?.startsWith("artifactregistry://") == true) {
+    apply(plugin = "com.google.cloud.artifactregistry.gradle-plugin")
+}
+
+val semver = "1.1.0"
 
 group = "com.mimiclone"
 version = "$semver-SNAPSHOT"
 
+// Compile against the Java 21 API using whichever JDK (21 or newer) runs the build.
+// No vendor-pinned toolchain: any distribution (Temurin, Corretto, Zulu, Homebrew, ...) works.
+val javaRelease = 21
+
 java {
-    sourceCompatibility = JavaVersion.VERSION_21
     withJavadocJar()
     withSourcesJar()
-    toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
-        vendor = JvmVendorSpec.ADOPTIUM
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(javaRelease)
+    options.encoding = "UTF-8"
+}
+
+tasks.withType<Javadoc>().configureEach {
+    (options as StandardJavadocDocletOptions).apply {
+        encoding = "UTF-8"
+        addBooleanOption("Xdoclint:all,-missing", true)
     }
 }
 
@@ -40,9 +74,7 @@ publishing {
     }
 
     repositories {
-        val internalName = providers.gradleProperty("internalName")
-        val internalUrl = providers.gradleProperty("internalRepoUrl")
-        if (internalName.isPresent && internalUrl.isPresent) {
+        if (useInternalRepo) {
             maven {
                 name = internalName.get()
                 url = uri(internalUrl.get())
@@ -60,25 +92,23 @@ configurations {
 
 repositories {
 
-    val internalName = providers.gradleProperty("internalName")
-    val internalUrl = providers.gradleProperty("internalRepoUrl")
-    if (internalName.isPresent && internalUrl.isPresent) {
+    if (useInternalRepo) {
         maven {
             name = internalName.get()
             url = uri(internalUrl.get())
         }
     }
 
-    mavenLocal()
     mavenCentral()
 }
 
 dependencies {
-    compileOnly("org.projectlombok:lombok:1.18.34")
-    annotationProcessor("org.projectlombok:lombok:1.18.34")
-    testAnnotationProcessor("org.projectlombok:lombok:1.18.34")
-    testCompileOnly("org.projectlombok:lombok:1.18.34")
-    testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
+    compileOnly("org.projectlombok:lombok:1.18.48")
+    annotationProcessor("org.projectlombok:lombok:1.18.48")
+    testAnnotationProcessor("org.projectlombok:lombok:1.18.48")
+    testCompileOnly("org.projectlombok:lombok:1.18.48")
+    testImplementation(platform("org.junit:junit-bom:5.13.4"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.18.12")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

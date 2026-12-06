@@ -4,12 +4,15 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
+import java.util.Optional;
+
 @Getter
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public enum ParameterSet {
 
     ML_KEM_512(
             "ML-KEM-512",
+            "2.16.840.1.101.3.4.4.1",
             2,
             3,
             2,
@@ -24,6 +27,7 @@ public enum ParameterSet {
 
     ML_KEM_768(
             "ML-KEM-768",
+            "2.16.840.1.101.3.4.4.2",
             3,
             2,
             2,
@@ -38,6 +42,7 @@ public enum ParameterSet {
 
     ML_KEM_1024(
             "ML-KEM-1024",
+            "2.16.840.1.101.3.4.4.3",
             4,
             2,
             2,
@@ -55,6 +60,12 @@ public enum ParameterSet {
      * regardless of the naming conventions of the programming language used.
      */
     private final String name;
+
+    /**
+     * The object identifier (dotted form) assigned to the parameter set by NIST, as used in X.509 and
+     * PKCS #8 encodings (RFC 9935): {@code id-alg-ml-kem-512/768/1024}.
+     */
+    private final String objectIdentifier;
 
     /**
      * The n value is not actually part of the parameter set, it is a global variable
@@ -125,5 +136,34 @@ public enum ParameterSet {
      * Length of the Shared Secret Key in bytes
      */
     private final int sharedSecretKeyLength;
+
+    /**
+     * Looks up a parameter set by its name ({@code "ML-KEM-512"}, {@code "ML-KEM-768"} or
+     * {@code "ML-KEM-1024"}), ignoring case.
+     *
+     * @return the matching parameter set, or empty if there is none (or {@code name} is null)
+     */
+    public static Optional<ParameterSet> fromName(String name) {
+        for (ParameterSet parameterSet : values()) {
+            if (parameterSet.name.equalsIgnoreCase(name)) {
+                return Optional.of(parameterSet);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Looks up a parameter set by its object identifier in dotted form (e.g. {@code "2.16.840.1.101.3.4.4.2"}).
+     *
+     * @return the matching parameter set, or empty if there is none (or {@code objectIdentifier} is null)
+     */
+    public static Optional<ParameterSet> fromObjectIdentifier(String objectIdentifier) {
+        for (ParameterSet parameterSet : values()) {
+            if (parameterSet.objectIdentifier.equals(objectIdentifier)) {
+                return Optional.of(parameterSet);
+            }
+        }
+        return Optional.empty();
+    }
 
 }

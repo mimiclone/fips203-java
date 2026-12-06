@@ -12,6 +12,7 @@
 
 # Package Files #
 *.jar
+!gradle/wrapper/gradle-wrapper.jar
 *.war
 *.nar
 *.ear
@@ -27,11 +28,8 @@ replay_pid*
 .idea
 *.iml
 
-# Gradle execs
+# Gradle (the wrapper in gradlew, gradlew.bat and gradle/wrapper/ is committed)
 .gradle
-/gradle
-gradlew
-gradlew.bat
 /build
 
 # Environment Files

@@ -1,17 +1,15 @@
-package com.mimiclone.fips203.sample;
+package com.mimiclone.fips203.sample.mlkem;
 
 import com.mimiclone.fips202.keccak.core.KeccakSponge;
 import com.mimiclone.fips202.keccak.io.BitInputStream;
 import com.mimiclone.fips202.keccak.io.BitOutputStream;
 import com.mimiclone.fips203.ParameterSet;
 import com.mimiclone.fips203.hash.XOFParameterSet;
-import com.mimiclone.fips203.key.gen.KeyPairGenerationException;
+import com.mimiclone.fips203.sample.Sampler;
+import com.mimiclone.fips203.sample.SamplerException;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
-import java.util.BitSet;
-
-import static com.mimiclone.CryptoUtils.mod;
 
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public class MLKEMSampler implements Sampler {
@@ -23,7 +21,12 @@ public class MLKEMSampler implements Sampler {
     }
 
     @Override
-    public int[] sampleNTT(byte[] seed, byte a, byte b) {
+    public int[] sampleNTT(byte[] seed, byte a, byte b) throws SamplerException {
+
+        // Validate the seed rho (public)
+        if (seed == null || seed.length != 32) {
+            throw new SamplerException("SampleNTT seed must be 32 bytes");
+        }
 
         // Setup internal context vars
         int j = 0;
@@ -42,7 +45,7 @@ public class MLKEMSampler implements Sampler {
         while (j < 256) {
 
             if (squeezeStream.read(sample) != 3) {
-                throw new KeyPairGenerationException("Unable to squeeze 3 bytes of data");
+                throw new SamplerException("Unable to squeeze 3 bytes of data");
             }
 
             // Java doesn't have unsigned bytes, but this algorithm treats sampled bytes as if they are integers
@@ -70,36 +73,52 @@ public class MLKEMSampler implements Sampler {
 
     }
 
+    /**
+     * Algorithm 8 (SamplePolyCBD_eta). Samples a polynomial from the centred binomial distribution
+     * using {@code 64 * eta} bytes of PRF output.
+     * <p>
+     * The input and the sampled coefficients are secret (they become s, e, y, e1 and e2). So bits are
+     * pulled out with shifts and masks instead of {@link java.util.BitSet} with a conditional, and
+     * {@code x - y mod q} is done with a masked add instead of {@code %}.
+     */
     private int[] samplePolyCBD(int eta, byte[] input) {
 
-        // Validate input length
+        // Validate input length (public)
         if (input == null || input.length != 64*eta) {
-            throw new KeyPairGenerationException("PolyCBD sample input must be %d bytes".formatted(64*eta));
+            throw new SamplerException("PolyCBD sample input must be %d bytes".formatted(64*eta));
         }
 
-        // Declare result array
+        int q = parameterSet.getQ();
         int[] result = new int[256];
 
-        BitSet b = BitSet.valueOf(input);
         for (int i = 0; i < 256; i++) {
 
-            // Calculate X
+            int base = 2 * i * eta;
+
+            // x = sum of bits b[2*i*eta + j] for j in [0, eta)
             int x = 0;
             for (int j = 0; j < eta; j++) {
-                x += b.get(2*i*eta + j) ? 1 : 0;
+                x += bit(input, base + j);
             }
 
-            // Calculate Y
+            // y = sum of bits b[2*i*eta + eta + j] for j in [0, eta)
             int y = 0;
             for (int j = 0; j < eta; j++) {
-                y += b.get(2*i*eta + eta + j) ? 1 : 0;
+                y += bit(input, base + eta + j);
             }
 
-            result[i] = mod(x - y, parameterSet.getQ());
+            // (x - y) mod q, with x - y in [-eta, eta]: add q if negative, branch-free
+            int diff = x - y;
+            result[i] = diff + ((diff >> 31) & q);
         }
 
         return result;
 
+    }
+
+    /** Bit {@code index} of {@code bytes}, least-significant bit first (BytesToBits). */
+    private static int bit(byte[] bytes, int index) {
+        return (bytes[index >>> 3] >>> (index & 7)) & 1;
     }
 
     @Override
