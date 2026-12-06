@@ -1,5 +1,6 @@
-package com.mimiclone.fips203.message;
+package com.mimiclone.fips203.message.mlkem;
 
+import com.mimiclone.fips203.message.CipherText;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 

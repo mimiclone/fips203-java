@@ -2,14 +2,19 @@ package com.mimiclone.fips203.encrypt.kpke;
 
 import com.mimiclone.fips203.ParameterSet;
 import com.mimiclone.fips203.codec.Codec;
-import com.mimiclone.fips203.codec.MLKEMCodec;
+import com.mimiclone.fips203.codec.CodecException;
+import com.mimiclone.fips203.codec.mlkem.MLKEMCodec;
+import com.mimiclone.fips203.encrypt.EncryptionException;
 import com.mimiclone.fips203.encrypt.Encryptor;
 import com.mimiclone.fips203.hash.Hash;
-import com.mimiclone.fips203.hash.MLKEMHash;
-import com.mimiclone.fips203.sample.MLKEMSampler;
+import com.mimiclone.fips203.hash.HashException;
+import com.mimiclone.fips203.hash.mlkem.MLKEMHash;
+import com.mimiclone.fips203.sample.mlkem.MLKEMSampler;
 import com.mimiclone.fips203.sample.Sampler;
-import com.mimiclone.fips203.transform.MLKEMTransformer;
+import com.mimiclone.fips203.sample.SamplerException;
+import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
 import com.mimiclone.fips203.transform.Transformer;
+import com.mimiclone.fips203.transform.TransformerException;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
@@ -24,14 +29,18 @@ public class KPKEEncryptor implements Encryptor {
     private final Sampler sampler;
     private final Transformer ntt;
 
-    public static KPKEEncryptor create(ParameterSet parameterSet) {
-        return new KPKEEncryptor(
-                parameterSet,
-                MLKEMCodec.create(parameterSet),
-                MLKEMHash.create(parameterSet),
-                MLKEMSampler.create(parameterSet),
-                MLKEMTransformer.create(parameterSet)
-        );
+    public static KPKEEncryptor create(ParameterSet parameterSet) throws EncryptionException {
+        try {
+            return new KPKEEncryptor(
+                    parameterSet,
+                    MLKEMCodec.create(parameterSet.getQ()),
+                    MLKEMHash.create(parameterSet),
+                    MLKEMSampler.create(parameterSet),
+                    MLKEMTransformer.create(parameterSet)
+            );
+        } catch (HashException e) {
+            throw new EncryptionException(e.getMessage());
+        }
     }
 
     /**
@@ -40,9 +49,30 @@ public class KPKEEncryptor implements Encryptor {
      * @param message An array of 32 bytes representing the message to encrypt.
      * @param random An array of 32 bytes representing the entropy into the system.
      * @return A {@code 32(du*k + dv)} byte array representing the cipherText.
+     * @throws EncryptionException if an argument is null or the wrong length, or a lower-level component fails
      */
     @Override
-    public byte[] encrypt(byte[] ekPKE, byte[] message, byte[] random) {
+    public byte[] encrypt(byte[] ekPKE, byte[] message, byte[] random) throws EncryptionException {
+
+        // Validate inputs (lengths are public)
+        if (ekPKE == null || ekPKE.length != 384 * parameterSet.getK() + 32) {
+            throw new EncryptionException("Encryption key must be %d bytes".formatted(384 * parameterSet.getK() + 32));
+        }
+        if (message == null || message.length != 32) {
+            throw new EncryptionException("Message must be 32 bytes");
+        }
+        if (random == null || random.length != 32) {
+            throw new EncryptionException("Randomness must be 32 bytes");
+        }
+
+        try {
+            return encryptValidated(ekPKE, message, random);
+        } catch (CodecException | HashException | SamplerException | TransformerException e) {
+            throw new EncryptionException(e.getMessage());
+        }
+    }
+
+    private byte[] encryptValidated(byte[] ekPKE, byte[] message, byte[] random) {
 
         int n = 0;
 

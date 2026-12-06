@@ -4,7 +4,7 @@ import com.mimiclone.fips203.encaps.Encapsulation;
 import com.mimiclone.fips203.key.SharedSecretKey;
 import com.mimiclone.fips203.key.mlkem.MLKEMSharedSecretKey;
 import com.mimiclone.fips203.message.CipherText;
-import com.mimiclone.fips203.message.MLKEMCipherText;
+import com.mimiclone.fips203.message.mlkem.MLKEMCipherText;
 import lombok.RequiredArgsConstructor;
 
 @RequiredArgsConstructor

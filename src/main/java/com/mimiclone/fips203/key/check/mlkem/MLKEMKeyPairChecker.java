@@ -1,27 +1,29 @@
 package com.mimiclone.fips203.key.check.mlkem;
 
+import com.mimiclone.ConstantTime;
 import com.mimiclone.CryptoUtils;
+import com.mimiclone.fips203.FIPS203Exception;
 import com.mimiclone.fips203.ParameterSet;
-import com.mimiclone.fips203.codec.Codec;
-import com.mimiclone.fips203.codec.MLKEMCodec;
+import com.mimiclone.fips203.decaps.DecapsulationException;
 import com.mimiclone.fips203.decaps.Decapsulator;
 import com.mimiclone.fips203.decaps.mlkem.MLKEMDecapsulator;
 import com.mimiclone.fips203.encaps.Encapsulation;
+import com.mimiclone.fips203.encaps.EncapsulationException;
 import com.mimiclone.fips203.encaps.Encapsulator;
 import com.mimiclone.fips203.encaps.mlkem.MLKEMEncapsulator;
-import com.mimiclone.fips203.hash.Hash;
-import com.mimiclone.fips203.hash.MLKEMHash;
 import com.mimiclone.fips203.key.DecapsulationKey;
 import com.mimiclone.fips203.key.EncapsulationKey;
 import com.mimiclone.fips203.key.KeyPair;
 import com.mimiclone.fips203.key.SharedSecretKey;
 import com.mimiclone.fips203.key.check.KeyPairCheckException;
 import com.mimiclone.fips203.key.check.KeyPairChecker;
+import com.mimiclone.fips203.validate.InputValidationException;
+import com.mimiclone.fips203.validate.InputValidator;
+import com.mimiclone.fips203.validate.mlkem.MLKEMInputValidator;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
 import java.security.SecureRandom;
-import java.util.Arrays;
 
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class MLKEMKeyPairChecker implements KeyPairChecker {
@@ -34,26 +36,40 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
 
     private final Decapsulator decapsulator;
 
-    final Codec codec;
-
-    final Hash hash;
+    private final InputValidator validator;
 
     public static MLKEMKeyPairChecker create(
             ParameterSet parameterSet,
             SecureRandom secureRandom
-    ) {
-        return new MLKEMKeyPairChecker(
-                parameterSet,
-                secureRandom,
-                MLKEMEncapsulator.create(parameterSet),
-                MLKEMDecapsulator.create(parameterSet),
-                MLKEMCodec.create(parameterSet),
-                MLKEMHash.create(parameterSet)
-        );
+    ) throws KeyPairCheckException {
+        if (secureRandom == null) {
+            throw new KeyPairCheckException("SecureRandom must not be null");
+        }
+        try {
+            return new MLKEMKeyPairChecker(
+                    parameterSet,
+                    secureRandom,
+                    MLKEMEncapsulator.create(parameterSet),
+                    MLKEMDecapsulator.create(parameterSet),
+                    MLKEMInputValidator.create(parameterSet)
+            );
+        } catch (EncapsulationException | DecapsulationException | InputValidationException e) {
+            throw new KeyPairCheckException(e.getMessage());
+        }
     }
 
+    /**
+     * FIPS 203 Section 7.1 pairwise consistency check, after the individual Section 7.2 and 7.3 key checks.
+     *
+     * @throws KeyPairCheckException if the key pair is null, either key fails its check, the keys do not
+     *         match, or a lower-level component fails
+     */
     @Override
     public void checkKeyPair(KeyPair keyPair) throws KeyPairCheckException {
+
+        if (keyPair == null) {
+            throw new KeyPairCheckException("Key Pair must not be null");
+        }
 
         // CHECK -> Encapsulation Key
         checkEncapsulationKey(keyPair.getEncapsulationKey());
@@ -65,29 +81,45 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
         byte[] freshEntropy = new byte[32];
         secureRandom.nextBytes(freshEntropy);
 
-        // Perform the encapsulation
-        Encapsulation encapsulation = encapsulator.encapsulate(
-                keyPair.getEncapsulationKey(),
-                freshEntropy
-        );
+        Encapsulation encapsulation = null;
+        SharedSecretKey sharedSecretKey = null;
+        byte[] encapsulatedSecret = null;
+        byte[] decapsulatedSecret = null;
+        boolean isMatchingFailure;
 
-        // Perform the decapsulation
-        SharedSecretKey sharedSecretKey = decapsulator.decapsulate(
-                keyPair.getDecapsulationKey(),
-                encapsulation.getCipherText()
-        );
+        try {
 
-        // CHECK -> Input matches Output
-        boolean isMatchingFailure = !Arrays.equals(
-                encapsulation.getSharedSecretKey().getBytes(),
-                sharedSecretKey.getBytes()
-        );
+            // Perform the encapsulation
+            encapsulation = encapsulator.encapsulate(keyPair.getEncapsulationKey(), freshEntropy);
 
-        // ZERO -> Temporary values
-        CryptoUtils.zero(freshEntropy);
-        CryptoUtils.zero(encapsulation.getCipherText().getBytes());
-        encapsulation.getSharedSecretKey().destroy();
-        sharedSecretKey.destroy();
+            // Perform the decapsulation
+            sharedSecretKey = decapsulator.decapsulate(keyPair.getDecapsulationKey(), encapsulation.getCipherText());
+
+            // CHECK -> Input matches Output (constant time: both values are shared secrets)
+            encapsulatedSecret = encapsulation.getSharedSecretKey().getBytes();
+            decapsulatedSecret = sharedSecretKey.getBytes();
+            isMatchingFailure = !ConstantTime.areEqual(encapsulatedSecret, decapsulatedSecret);
+
+        } catch (EncapsulationException | DecapsulationException | FIPS203Exception e) {
+            // Lower-level component failures (FIPS203Exception comes from ConstantTime)
+            throw new KeyPairCheckException(e.getMessage());
+        } finally {
+            // ZERO -> Temporary values, whatever the outcome
+            // (The ciphertext is public. The previous code zeroed a fresh getBytes() copy of it, which did nothing.)
+            CryptoUtils.zero(freshEntropy);
+            if (encapsulatedSecret != null) {
+                CryptoUtils.zero(encapsulatedSecret);
+            }
+            if (decapsulatedSecret != null) {
+                CryptoUtils.zero(decapsulatedSecret);
+            }
+            if (encapsulation != null) {
+                encapsulation.getSharedSecretKey().destroy();
+            }
+            if (sharedSecretKey != null) {
+                sharedSecretKey.destroy();
+            }
+        }
 
         // FAILURE -> Mismatched Keys
         if (isMatchingFailure) {
@@ -96,73 +128,48 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
 
     }
 
+    /**
+     * FIPS 203 Section 7.2 encapsulation key checks (type check and modulus check).
+     *
+     * @throws KeyPairCheckException if either check fails, including for a key of the wrong length (which
+     *         previously threw {@link ArrayIndexOutOfBoundsException})
+     */
     @Override
     public void checkEncapsulationKey(EncapsulationKey encapsulationKey) throws KeyPairCheckException {
 
-        // Make local copy
-        byte[] encapsKeyBytes = encapsulationKey.getBytes();
-
-        // CHECK -> Encapsulation Key Length
-        boolean isLengthFailure = encapsKeyBytes.length != parameterSet.getEncapsulationKeyLength();
-
-        // Perform modulus test
-        boolean isModulusFailure = false;
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            byte[] polyBytes = Arrays.copyOfRange(encapsKeyBytes, 384 * i, 384 * (i + 1));
-            byte[] testBytes = codec.byteEncode(12, codec.byteDecode(12, polyBytes));
-            if (!Arrays.equals(testBytes, polyBytes)) {
-                isModulusFailure = true;
-            }
+        if (encapsulationKey == null) {
+            throw new KeyPairCheckException("Encapsulation Key must not be null");
         }
 
-        // ZERO -> Temporary values
-        CryptoUtils.zero(encapsKeyBytes);
-
-        // FAILURE -> Encapsulation Key Length
-        if (isLengthFailure) {
-            throw new KeyPairCheckException("Encapsulation Key has incorrect Length");
-        }
-
-        // FAILURE -> Encapsulation Key Modulus
-        if (isModulusFailure) {
-            throw new KeyPairCheckException("Encapsulation Key has incorrect Modulus");
+        try {
+            validator.checkEncapsulationKey(encapsulationKey.getBytes());
+        } catch (InputValidationException e) {
+            throw new KeyPairCheckException(e.getMessage());
         }
 
     }
 
+    /**
+     * FIPS 203 Section 7.3 decapsulation key checks (type check and hash check).
+     *
+     * @throws KeyPairCheckException if either check fails, including for a key of the wrong length (which
+     *         previously threw {@link ArrayIndexOutOfBoundsException})
+     */
     @Override
     public void checkDecapsulationKey(DecapsulationKey decapsulationKey) throws KeyPairCheckException {
 
-        // Make local copy
-        byte[] decapsKeyBytes = decapsulationKey.getBytes();
-
-        // CHECK -> Decapsulation Key Length
-        boolean isDecapsKeyLengthFailure = decapsKeyBytes.length != parameterSet.getDecapsulationKeyLength();
-
-        // Perform hash test
-        int rangeStart = 384 * parameterSet.getK();
-        int rangeEnd = 768 * parameterSet.getK() + 32;
-        int rangeLength = rangeEnd - rangeStart;
-        byte[] inputSliceBytes = new byte[rangeLength];
-        byte[] expectedSliceBytes = new byte[32];
-        System.arraycopy(decapsKeyBytes, rangeStart, inputSliceBytes, 0, rangeLength);
-        System.arraycopy(decapsKeyBytes, rangeEnd, expectedSliceBytes, 0, 32);
-        byte[] testBytes = hash.hHash(inputSliceBytes);
-
-        // CHECK -> Decapsulation Key Hash
-        boolean isDecapsKeyHashFailure = !Arrays.equals(expectedSliceBytes, testBytes);
-
-        // ZERO -> Temporary value
-        CryptoUtils.zero(decapsKeyBytes);
-
-        // FAILURE -> Decapsulation Key Length
-        if (isDecapsKeyLengthFailure) {
-            throw new KeyPairCheckException("Decapsulation Key has incorrect Length");
+        if (decapsulationKey == null) {
+            throw new KeyPairCheckException("Decapsulation Key must not be null");
         }
 
-        // FAILURE -> Decapsulation Key Hash
-        if (isDecapsKeyHashFailure) {
-            throw new KeyPairCheckException("Decapsulation Hash has incorrect Length");
+        // Local copy of the secret key, zeroed after the check
+        byte[] decapsKeyBytes = decapsulationKey.getBytes();
+        try {
+            validator.checkDecapsulationKey(decapsKeyBytes);
+        } catch (InputValidationException e) {
+            throw new KeyPairCheckException(e.getMessage());
+        } finally {
+            CryptoUtils.zero(decapsKeyBytes);
         }
 
     }

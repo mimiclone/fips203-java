@@ -4,6 +4,6 @@ import com.mimiclone.fips203.key.KeyPair;
 
 public interface KeyPairGeneration {
 
-    KeyPair generateKeyPair(byte[] d, byte[] z);
+    KeyPair generateKeyPair(byte[] d, byte[] z) throws KeyPairGenerationException;
 
 }

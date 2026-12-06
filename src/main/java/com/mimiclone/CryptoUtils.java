@@ -1,30 +1,20 @@
 package com.mimiclone;
 
+import com.mimiclone.fips203.codec.mlkem.MLKEMCodec;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 
 public class CryptoUtils {
 
-    public static final int[] INT_BIT_MASKS = new int[]{
-            0x0, 0x1, 0x3, 0x7, 0xF, 0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF, 0x1FFF, 0x3FFF, 0x7FFF, 0xFFFF
-    };
-
-    public static int pow(int base, int exponent) {
-
-        int res = 1;
-        while (exponent > 0)
-        {
-            if ((exponent & 1) == 1)
-                res = res * base;
-
-            // Exponent must be even now
-            exponent = exponent >> 1;
-            base = base * base;
-        }
-        return res;
-    }
-
+    /**
+     * Mathematical (non-negative) modulus.
+     * <p>
+     * <b>Not constant time:</b> uses hardware division, whose latency can depend on the operands.
+     * Never use it on secret data. See {@link com.mimiclone.fips203.reduce.barrett.BarrettReducer} and
+     * {@link MLKEMCodec} for the constant-time code used by ML-KEM.
+     */
     public static int mod(int val, int base) {
         return (val % base + base) % base;
     }

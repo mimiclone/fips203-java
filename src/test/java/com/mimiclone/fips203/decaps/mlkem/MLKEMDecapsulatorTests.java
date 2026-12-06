@@ -7,7 +7,7 @@ import com.mimiclone.fips203.key.DecapsulationKey;
 import com.mimiclone.fips203.key.SharedSecretKey;
 import com.mimiclone.fips203.key.mlkem.MLKEMDecapsulationKey;
 import com.mimiclone.fips203.message.CipherText;
-import com.mimiclone.fips203.message.MLKEMCipherText;
+import com.mimiclone.fips203.message.mlkem.MLKEMCipherText;
 import com.mimiclone.harness.TestCase;
 import com.mimiclone.harness.TestGroup;
 import com.mimiclone.harness.TestPrompt;

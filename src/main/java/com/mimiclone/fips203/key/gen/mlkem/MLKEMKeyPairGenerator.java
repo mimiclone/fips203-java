@@ -2,17 +2,21 @@ package com.mimiclone.fips203.key.gen.mlkem;
 
 import com.mimiclone.fips203.ParameterSet;
 import com.mimiclone.fips203.codec.Codec;
-import com.mimiclone.fips203.codec.MLKEMCodec;
+import com.mimiclone.fips203.codec.CodecException;
+import com.mimiclone.fips203.codec.mlkem.MLKEMCodec;
 import com.mimiclone.fips203.hash.Hash;
-import com.mimiclone.fips203.hash.MLKEMHash;
+import com.mimiclone.fips203.hash.HashException;
+import com.mimiclone.fips203.hash.mlkem.MLKEMHash;
 import com.mimiclone.fips203.key.KeyPair;
 import com.mimiclone.fips203.key.gen.KeyPairGeneration;
 import com.mimiclone.fips203.key.gen.KeyPairGenerationException;
 import com.mimiclone.fips203.key.mlkem.MLKEMKeyPair;
-import com.mimiclone.fips203.sample.MLKEMSampler;
+import com.mimiclone.fips203.sample.mlkem.MLKEMSampler;
 import com.mimiclone.fips203.sample.Sampler;
-import com.mimiclone.fips203.transform.MLKEMTransformer;
+import com.mimiclone.fips203.sample.SamplerException;
+import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
 import com.mimiclone.fips203.transform.Transformer;
+import com.mimiclone.fips203.transform.TransformerException;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
@@ -33,14 +37,18 @@ public final class MLKEMKeyPairGenerator implements KeyPairGeneration {
 
     final Transformer ntt;
 
-    public static MLKEMKeyPairGenerator create(ParameterSet parameterSet) {
-        return new MLKEMKeyPairGenerator(
-                parameterSet,
-                MLKEMCodec.create(parameterSet),
-                MLKEMHash.create(parameterSet),
-                MLKEMSampler.create(parameterSet),
-                MLKEMTransformer.create(parameterSet)
-        );
+    public static MLKEMKeyPairGenerator create(ParameterSet parameterSet) throws KeyPairGenerationException {
+        try {
+            return new MLKEMKeyPairGenerator(
+                    parameterSet,
+                    MLKEMCodec.create(parameterSet.getQ()),
+                    MLKEMHash.create(parameterSet),
+                    MLKEMSampler.create(parameterSet),
+                    MLKEMTransformer.create(parameterSet)
+            );
+        } catch (HashException e) {
+            throw new KeyPairGenerationException(e.getMessage());
+        }
     }
 
     /**
@@ -50,14 +58,25 @@ public final class MLKEMKeyPairGenerator implements KeyPairGeneration {
      * @param z A byte array of exactly length 32 of randomly generated noise
      *
      * @return FIPS203KeyPair
+     * @throws KeyPairGenerationException if an argument is null or the wrong length, or a lower-level
+     *         component fails
      */
     @Override
-    public KeyPair generateKeyPair(byte[] d, byte[] z) {
+    public KeyPair generateKeyPair(byte[] d, byte[] z) throws KeyPairGenerationException {
 
         // Ensure d, z exist and are 32 bytes long
         if (d == null || d.length != 32 || z == null || z.length != 32) {
             throw new KeyPairGenerationException("Entropy sources 'd' and 'z' must be 32 bytes");
         }
+
+        try {
+            return generateKeyPairValidated(d, z);
+        } catch (CodecException | HashException | SamplerException | TransformerException e) {
+            throw new KeyPairGenerationException(e.getMessage());
+        }
+    }
+
+    private KeyPair generateKeyPairValidated(byte[] d, byte[] z) {
 
         // It is the responsibility of the caller to destroy the memory they passed in by reference.
         // We will only work on local copies, which will be destroyed after last use.

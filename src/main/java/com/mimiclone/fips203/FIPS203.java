@@ -39,22 +39,27 @@ public interface FIPS203 {
     void checkDecapsulationKey(DecapsulationKey key) throws KeyPairCheckException;
 
     /**
-     * Implementation of the Encaps algorithm as specified in the FIPS203 Specification
-     * Please note that this method does not perform any validation of the {@link EncapsulationKey}.
-     * The {@link EncapsulationKey} can be validated by calling {@link #checkEncapsulationKey(EncapsulationKey)}
+     * Implementation of the Encaps algorithm as specified in the FIPS203 Specification.
+     * The {@link EncapsulationKey} is checked as FIPS 203 Section 7.2 requires (type check and modulus
+     * check) before it is used.
      *
      * @param key An {@link EncapsulationKey} instance
      * @return An {@link Encapsulation} instance wrapping a {@link SharedSecretKey} and {@link CipherText}
+     * @throws EncapsulationException if the encapsulation key fails a Section 7.2 check
      */
     Encapsulation encapsulate(EncapsulationKey key) throws EncapsulationException;
 
     /**
-     * Implementation of the Decaps algorithm as specified in the FIPS203 Specification
+     * Implementation of the Decaps algorithm as specified in the FIPS203 Specification.
+     * The inputs are checked as FIPS 203 Section 7.3 requires (ciphertext type check, decapsulation key
+     * type check and hash check) before they are used. A ciphertext of the correct length that is
+     * otherwise invalid is not rejected; it yields an implicit-rejection shared secret.
      *
      * @param key A {@link DecapsulationKey} instance
      * @param cipherText A {@link CipherText} instance
      * @return A {@link SharedSecretKey} instance
-     * @throws DecapsulationException if either of the inputs are an incorrect length
+     * @throws DecapsulationException if the ciphertext has the wrong length or the decapsulation key fails
+     *         a Section 7.3 check
      */
     SharedSecretKey decapsulate(DecapsulationKey key, CipherText cipherText) throws DecapsulationException;
 

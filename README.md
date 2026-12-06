@@ -2,23 +2,23 @@
 Java-based implementation of the final NIST FIPS-203 Standard (Module-Lattice Key Encapsulation Mechanism)
 which was released on August 13, 2024 https://csrc.nist.gov/pubs/fips/203/final
 
-# WARNING: This implementation may be susceptible to unknown side-channel attacks.
-_While this implementation conforms with the algorithm specifications and passes tests with NIST-provided test vectors,
+## WARNING: This implementation has not been certified by any NIST-certified testing lab.
+While this implementation conforms with the algorithm specifications and passes tests with NIST-provided test vectors,
 it has not been certified by any NIST certified testing lab and should not be used in production systems or by government
-agencies that need to comply with the standard_
+agencies that have a legal requirement to comply with the standard.
 
 Code is provided under the MIT License and is made available *as is*, without any warranty express or implied.
 
-## So Why Does It Exist?
-Quite simply, we wanted our apps to have the highest level of end-to-end messaging encryption, and there just aren't
-any Java libraries available that implement the new key exchange mechanism from the final standard.  We have made it 
-available for others who may be in the same boat, or are just interested in learning about lattice encryption.  The code
-is heavy on explanatory comments that were written while parsing through the details of the standard.
+## Motivation
+We wanted our apps to have the highest level of end-to-end messaging encryption, and at the time this was first published, there weren't any other Java libraries that implemented the new key exchange mechanism from the final standard.
+
+** Please note that as of JDK 24, an ML-KEM security provider is available directly from the JDK **
+
+We have made it available for others who may be in the same boat, or are just interested in learning about lattice encryption.  The code is heavy on explanatory comments that were written while parsing through the details of the standard.
 
 ## Usage
 
-The ML-KEM (Module Lattice Key Encapsulation Mechanism) is meant to replace existing DHKEM (Diffie-Hellman Key Exchange Mechanism)
-to ensure that this exchange is resistant to attacks from quantum computers.  At some point, the major providers of
+The ML-KEM (Module Lattice Key Encapsulation Mechanism) is meant to replace existing DHKEM (Diffie-Hellman Key Exchange Mechanism) to ensure that this exchange is resistant to attacks from quantum computers.  At some point, the major providers of
 internet security will implement this mechanism at the transport-level, making all internet traffic secure by default.
 However, we expect this to take a while, so in the meantime libraries like this one can be used at the application level
 to provide the same level of security.
@@ -103,13 +103,13 @@ be received over a network as raw bytes and will need to be wrapped in an MLKEMC
 ```java
     import com.mimiclone.fips203.key.DecapsulationKey;
     import com.mimiclone.fips203.key.SharedSecretKey;
-    import com.mimiclone.fips203.decaps.Decapsulation;
     import com.mimiclone.fips203.message.CipherText;
+    import com.mimiclone.fips203.message.mlkem.MLKEMCipherText;
     
     // TODO: Your code to receive the cipherText bytes from a client on the network.
     
     // Wrap the raw bytes in a `CypherText` object
-    CipherText cipherText = MLKEMCipherText.fromBytes(rawCipherTextBytes);
+    CipherText cipherText = MLKEMCipherText.create(rawCipherTextBytes);
     
     // Recover the SharedSecretKey from the CipherText using the matching DecapsulationKey
     SharedSecretKey sharedSecretKey = fips203.decapsulate(keyPair.getDecapsulationKey(), cipherText);
@@ -133,7 +133,7 @@ from a `byte[]` array and run them through the keypair checks.
     // TODO: Receive rawEncapsKeyBytes and/or rawDecapsKeyBytes
     
     // Create the `EncapsulationKey` from bytes
-    EncapsulationKey encapsulationKey = MLKEMEncapsulationKey.fromBytes(rawEncapsKeyBytes);
+    EncapsulationKey encapsulationKey = MLKEMEncapsulationKey.create(rawEncapsKeyBytes);
 
     // Perform a key check
     try {
@@ -143,7 +143,7 @@ from a `byte[]` array and run them through the keypair checks.
     }
     
     // Create the `DecapsulationKey` from bytes
-    DecapsulationKey decapsulationKey = MLKEMDecapsulationKey.fromBytes(rawDecapsKeyBytes);
+    DecapsulationKey decapsulationKey = MLKEMDecapsulationKey.create(rawDecapsKeyBytes);
     
     // Perform a key check
     try {
@@ -167,6 +167,70 @@ from a `byte[]` array and run them through the keypair checks.
     }
 
 ```
+
+Note that `encapsulate()` and `decapsulate()` always run the FIPS 203 Section 7.2 / 7.3 input checks themselves and throw
+`EncapsulationException` / `DecapsulationException` if they fail, so explicit key checks are only needed when you want to
+validate a key before using it.
+
+## Using ML-KEM Through the JCA
+
+The library also includes a standard JCA security provider (`MimicloneSecurityProvider`, named `"Mimiclone"`) offering
+`KeyPairGenerator`, `KEM` and `KeyFactory` services for ML-KEM. It works on JDK 21 and later. The services are registered
+under the same names as the JDK's own ML-KEM implementation: `ML-KEM` (defaulting to ML-KEM-768), `ML-KEM-512`,
+`ML-KEM-768` and `ML-KEM-1024`, plus each parameter set's object identifier. Keys and ciphertexts are fully
+interchangeable with the JDK's built-in ML-KEM (`SunJCE`) and any other RFC 9935 implementation.
+
+```java
+    import com.mimiclone.fips203.provider.MimicloneSecurityProvider;
+    import javax.crypto.KEM;
+    import javax.crypto.SecretKey;
+    import java.security.KeyPair;
+    import java.security.KeyPairGenerator;
+    import java.security.Security;
+
+    // Register the provider once (equivalent to Security.addProvider(new MimicloneSecurityProvider()))
+    MimicloneSecurityProvider.install();
+
+    // Bob generates a key pair and publishes keyPair.getPublic().getEncoded() (X.509)
+    KeyPair keyPair = KeyPairGenerator.getInstance("ML-KEM-768", "Mimiclone").generateKeyPair();
+
+    // Alice encapsulates a shared secret to Bob's public key
+    KEM kem = KEM.getInstance("ML-KEM", "Mimiclone");
+    KEM.Encapsulated encapsulated = kem.newEncapsulator(keyPair.getPublic()).encapsulate(0, 32, "AES");
+    SecretKey aliceKey = encapsulated.key();
+    byte[] cipherText = encapsulated.encapsulation();   // send to Bob
+
+    // Bob decapsulates the same shared secret
+    SecretKey bobKey = kem.newDecapsulator(keyPair.getPrivate()).decapsulate(cipherText, 0, 32, "AES");
+```
+
+Key encodings follow RFC 9935. `PublicKey.getEncoded()` returns an X.509 SubjectPublicKeyInfo, and
+`PrivateKey.getEncoded()` returns PKCS #8. Private keys from the `KeyPairGenerator` keep their 64-byte seed and are
+written in the compact `seed` form (the JDK 25 default). Keys imported only in expanded form are written in the
+`expandedKey` form. The `KeyFactory` reads all three RFC 9935 private key forms (`seed`, `expandedKey`, `both`), and
+also accepts raw key bytes through `MLKEMRawKeySpec`:
+
+```java
+    import com.mimiclone.fips203.ParameterSet;
+    import com.mimiclone.fips203.key.provider.MLKEMRawKeySpec;
+    import java.security.KeyFactory;
+    import java.security.PrivateKey;
+    import java.security.PublicKey;
+    import java.security.spec.PKCS8EncodedKeySpec;
+    import java.security.spec.X509EncodedKeySpec;
+
+    KeyFactory keyFactory = KeyFactory.getInstance("ML-KEM", "Mimiclone");
+    PublicKey publicKey = keyFactory.generatePublic(new X509EncodedKeySpec(x509Bytes));
+    PrivateKey privateKey = keyFactory.generatePrivate(new PKCS8EncodedKeySpec(pkcs8Bytes));
+
+    // Raw FIPS 203 bytes: ek for public keys; the 64-byte seed or the expanded dk for private keys
+    PublicKey fromRaw = keyFactory.generatePublic(new MLKEMRawKeySpec(rawEncapsKeyBytes, ParameterSet.ML_KEM_768));
+```
+
+Every imported key is validated: the Section 7.2 checks for public keys, the Section 7.3 checks for expanded private keys,
+and seed/expanded-key consistency for the `both` form. The JCA key classes (`MLKEMPublicKey`, `MLKEMPrivateKey`) also
+implement this library's `EncapsulationKey` / `DecapsulationKey`, so they can be passed straight to the `FIPS203` API
+above. `MLKEMPrivateKey.destroy()` zeroes the key material, after which the key can no longer be used.
 
 # NOTES
 
@@ -208,5 +272,3 @@ are linked below.
 3. The [PQC Forum Mailing List] https://groups.google.com/a/list.nist.gov/g/pqc-forum which is where people working on FIPS 203 and related standards tend to exchange ideas.
 4. [JOSE] https://jose.readthedocs.io/en/latest/ is a related standard that is currently incorporating PQC.
 5. [COSE] https://www.w3.org/TR/vc-jose-cose/ is a related standard that is currently incorporating PQC.
-6. [SwiftKyber] https://github.com/leif-ibsen/SwiftKyber is a very clean and well-maintained implementation of FIPS 203 by Leif Ibsen that can be used in an iOS application.
-7. [KekkakJ] https://github.com/aelstad/keccakj is an out-of-date but reasonably well-written implementation of FIPS 202 in Java.
