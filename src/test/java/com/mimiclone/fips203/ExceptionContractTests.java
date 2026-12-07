@@ -25,14 +25,19 @@ import com.mimiclone.fips203.key.gen.KeyPairGenerationException;
 import com.mimiclone.fips203.key.gen.mlkem.MLKEMKeyPairGenerator;
 import com.mimiclone.fips203.key.mlkem.MLKEMDecapsulationKey;
 import com.mimiclone.fips203.message.mlkem.MLKEMCipherText;
+import com.mimiclone.fips203.poly.Polynomials;
 import com.mimiclone.fips203.reduce.Reducer;
 import com.mimiclone.fips203.reduce.ReductionException;
-import com.mimiclone.fips203.sample.mlkem.MLKEMSampler;
 import com.mimiclone.fips203.sample.Sampler;
 import com.mimiclone.fips203.sample.SamplerException;
-import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
+import com.mimiclone.fips203.sample.mlkem.MLKEMSampler;
+import com.mimiclone.fips203.sponge.Sponge;
+import com.mimiclone.fips203.sponge.SpongeException;
+import com.mimiclone.fips203.sponge.keccak.KeccakFunction;
+import com.mimiclone.fips203.sponge.keccak.KeccakSponge;
 import com.mimiclone.fips203.transform.Transformer;
 import com.mimiclone.fips203.transform.TransformerException;
+import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
 import com.mimiclone.fips203.validate.InputValidationException;
 import com.mimiclone.fips203.validate.InputValidator;
 import com.mimiclone.fips203.validate.mlkem.MLKEMInputValidator;
@@ -40,6 +45,8 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.function.Executable;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.security.SecureRandom;
@@ -76,8 +83,27 @@ public class ExceptionContractTests {
     private static final byte[] DK_PKE = Arrays.copyOf(DK, 384 * PARAMS.getK());
     private static final byte[] CIPHERTEXT = MimicloneFIPS203.create(PARAMS)
             .encapsulate(KEY_PAIR.getEncapsulationKey()).getCipherText().getBytes();
-    private static final byte[] BYTES_32 = new byte[32];
-    private static final int[] POLY = new int[256];
+
+    /** Scratch memory for the K-PKE calls (the real callers pass their Workspace). */
+    private static final Arena SCRATCH = Arena.ofAuto();
+
+    /** A fresh heap segment over a copy of {@code bytes}. */
+    private static MemorySegment seg(byte[] bytes) {
+        return MemorySegment.ofArray(bytes.clone());
+    }
+
+    private static MemorySegment bytes(int length) {
+        return MemorySegment.ofArray(new byte[length]);
+    }
+
+    /** A fresh all-zero polynomial (valid input for every Transformer method). */
+    private static MemorySegment poly() {
+        return Polynomials.allocate(SCRATCH, 1);
+    }
+
+    private static MemorySegment polys(int count) {
+        return Polynomials.allocate(SCRATCH, count);
+    }
 
     /** A proxy for {@code type} whose every method throws the exception from {@code failure}. */
     @SuppressWarnings("unchecked")
@@ -146,40 +172,56 @@ public class ExceptionContractTests {
 
         List<DynamicTest> tests = new ArrayList<>();
 
-        tests.add(expect("Codec.byteEncode null", CodecException.class, () -> codec.byteEncode(12, null)));
-        tests.add(expect("Codec.byteDecode null", CodecException.class, () -> codec.byteDecode(12, null)));
+        tests.add(expect("Codec.byteEncode null", CodecException.class, () -> codec.byteEncode(12, null, bytes(384))));
+        tests.add(expect("Codec.byteEncode short output", CodecException.class, () -> codec.byteEncode(12, poly(), bytes(383))));
+        tests.add(expect("Codec.byteDecode null", CodecException.class, () -> codec.byteDecode(12, null, poly())));
         tests.add(expect("Codec.compress null", CodecException.class, () -> codec.compress(4, null)));
-        tests.add(expect("Codec.decompress null", CodecException.class, () -> codec.decompress(4, null)));
+        tests.add(expect("Codec.decompress short", CodecException.class, () -> codec.decompress(4, bytes(10))));
 
-        tests.add(expect("Hash.hHash null", HashException.class, () -> hash.hHash(null)));
-        tests.add(expect("Hash.gHash null", HashException.class, () -> hash.gHash(null)));
-        tests.add(expect("Hash.jHash null", HashException.class, () -> hash.jHash(null)));
-        tests.add(expect("Hash.prfEta1 null", HashException.class, () -> hash.prfEta1(null, (byte) 0)));
-        tests.add(expect("Hash.prfEta2 null", HashException.class, () -> hash.prfEta2(null, (byte) 0)));
+        tests.add(expect("Hash.hHash null", HashException.class, () -> hash.hHash(null, bytes(32))));
+        tests.add(expect("Hash.gHash null input", HashException.class, () -> hash.gHash(bytes(64), (MemorySegment) null)));
+        tests.add(expect("Hash.gHash short output", HashException.class, () -> hash.gHash(bytes(32), bytes(32))));
+        tests.add(expect("Hash.jHash null", HashException.class, () -> hash.jHash(bytes(32), (MemorySegment[]) null)));
+        tests.add(expect("Hash.prfEta1 null", HashException.class, () -> hash.prfEta1(null, (byte) 0, bytes(64 * PARAMS.getEta1()))));
+        tests.add(expect("Hash.prfEta2 short output", HashException.class, () -> hash.prfEta2(bytes(32), (byte) 0, bytes(1))));
 
-        tests.add(expect("Sampler.sampleNTT null seed", SamplerException.class, () -> sampler.sampleNTT(null, (byte) 0, (byte) 0)));
-        tests.add(expect("Sampler.sampleNTT short seed", SamplerException.class, () -> sampler.sampleNTT(new byte[31], (byte) 0, (byte) 0)));
-        tests.add(expect("Sampler.samplePolyCBDEta1 null", SamplerException.class, () -> sampler.samplePolyCBDEta1(null)));
+        tests.add(expect("Sponge.create null function", SpongeException.class, () -> KeccakSponge.create(null)));
+        tests.add(expect("Sponge.absorb null", SpongeException.class, () -> {
+            try (Sponge sponge = KeccakSponge.create(KeccakFunction.SHAKE256)) {
+                sponge.absorb((byte[]) null);
+            }
+        }));
+        tests.add(expect("Sponge.squeeze bad range", SpongeException.class, () -> {
+            try (Sponge sponge = KeccakSponge.create(KeccakFunction.SHAKE256)) {
+                sponge.squeeze(new byte[4], 2, 3);
+            }
+        }));
+
+        tests.add(expect("Sampler.sampleNTT null seed", SamplerException.class, () -> sampler.sampleNTT(null, (byte) 0, (byte) 0, poly())));
+        tests.add(expect("Sampler.sampleNTT short seed", SamplerException.class, () -> sampler.sampleNTT(bytes(31), (byte) 0, (byte) 0, poly())));
+        tests.add(expect("Sampler.samplePolyCBDEta1 null", SamplerException.class, () -> sampler.samplePolyCBDEta1(null, poly())));
 
         tests.add(expect("Transformer.transform null", TransformerException.class, () -> ntt.transform(null)));
-        tests.add(expect("Transformer.matrixAdd mismatched", TransformerException.class, () -> ntt.matrixAdd(new int[2][256], new int[1][256])));
-        tests.add(expect("Transformer.matrixMultiply null", TransformerException.class, () -> ntt.matrixMultiply(null, new int[2][256])));
-        tests.add(expect("Transformer.matrixMultiply mismatched", TransformerException.class, () -> ntt.matrixMultiply(new int[2][2][256], new int[3][256])));
-        tests.add(expect("Transformer.matrixTranspose ragged", TransformerException.class, () -> ntt.matrixTranspose(new int[][][] {new int[2][256], new int[1][256]})));
-        tests.add(expect("Transformer.vectorTransposeMultiply short poly", TransformerException.class, () -> ntt.vectorTransposeMultiply(new int[][] {new int[255]}, new int[][] {POLY})));
-        tests.add(expect("Transformer.arrayAdd null", TransformerException.class, () -> ntt.arrayAdd(null, POLY)));
-        tests.add(expect("Transformer.arraySubtract short", TransformerException.class, () -> ntt.arraySubtract(POLY, new int[10])));
-        tests.add(expect("Transformer.multiplyNTTs null", TransformerException.class, () -> ntt.multiplyNTTs(null, POLY)));
+        tests.add(expect("Transformer.inverse short", TransformerException.class, () -> ntt.inverse(bytes(1020))));
+        tests.add(expect("Transformer.multiplyNTTs null", TransformerException.class, () -> ntt.multiplyNTTs(null, poly(), poly())));
+        tests.add(expect("Transformer.multiplyAddNTTs short", TransformerException.class, () -> ntt.multiplyAddNTTs(poly(), poly(), bytes(10))));
+        tests.add(expect("Transformer.add null", TransformerException.class, () -> ntt.add(null, poly(), poly())));
+        tests.add(expect("Transformer.subtract short", TransformerException.class, () -> ntt.subtract(poly(), bytes(40), poly())));
+        tests.add(expect("Transformer.matrixVectorMultiply wrong matrix", TransformerException.class, () -> ntt.matrixVectorMultiply(polys(2), polys(PARAMS.getK()), false, polys(PARAMS.getK()))));
+        tests.add(expect("Transformer.dotProduct wrong vector", TransformerException.class, () -> ntt.dotProduct(polys(1), polys(PARAMS.getK()), poly())));
 
-        tests.add(expect("Encryptor short ek", EncryptionException.class, () -> encryptor.encrypt(new byte[10], BYTES_32, BYTES_32)));
-        tests.add(expect("Encryptor null message", EncryptionException.class, () -> encryptor.encrypt(EK, null, BYTES_32)));
-        tests.add(expect("Encryptor short randomness", EncryptionException.class, () -> encryptor.encrypt(EK, BYTES_32, new byte[31])));
+        tests.add(expect("Encryptor short ek", EncryptionException.class, () -> encryptor.encrypt(bytes(10), bytes(32), bytes(32), bytes(PARAMS.getCiphertextLength()), SCRATCH)));
+        tests.add(expect("Encryptor null message", EncryptionException.class, () -> encryptor.encrypt(seg(EK), null, bytes(32), bytes(PARAMS.getCiphertextLength()), SCRATCH)));
+        tests.add(expect("Encryptor short randomness", EncryptionException.class, () -> encryptor.encrypt(seg(EK), bytes(32), bytes(31), bytes(PARAMS.getCiphertextLength()), SCRATCH)));
+        tests.add(expect("Encryptor short output", EncryptionException.class, () -> encryptor.encrypt(seg(EK), bytes(32), bytes(32), bytes(10), SCRATCH)));
+        tests.add(expect("Encryptor null scratch", EncryptionException.class, () -> encryptor.encrypt(seg(EK), bytes(32), bytes(32), bytes(PARAMS.getCiphertextLength()), null)));
 
-        tests.add(expect("Decryptor short dk", DecryptionException.class, () -> decryptor.decrypt(new byte[10], CIPHERTEXT)));
-        tests.add(expect("Decryptor short ciphertext", DecryptionException.class, () -> decryptor.decrypt(DK_PKE, new byte[10])));
+        tests.add(expect("Decryptor short dk", DecryptionException.class, () -> decryptor.decrypt(bytes(10), seg(CIPHERTEXT), bytes(32), SCRATCH)));
+        tests.add(expect("Decryptor short ciphertext", DecryptionException.class, () -> decryptor.decrypt(seg(DK_PKE), bytes(10), bytes(32), SCRATCH)));
+        tests.add(expect("Decryptor short output", DecryptionException.class, () -> decryptor.decrypt(seg(DK_PKE), seg(CIPHERTEXT), bytes(31), SCRATCH)));
 
-        tests.add(expect("Encapsulator null key", EncapsulationException.class, () -> encapsulator.encapsulate(null, BYTES_32)));
-        tests.add(expect("Encapsulator short entropy", EncapsulationException.class, () -> encapsulator.encapsulate(KEY_PAIR.getEncapsulationKey(), new byte[10])));
+        tests.add(expect("Encapsulator null key", EncapsulationException.class, () -> encapsulator.encapsulate(null, bytes(32))));
+        tests.add(expect("Encapsulator short entropy", EncapsulationException.class, () -> encapsulator.encapsulate(KEY_PAIR.getEncapsulationKey(), bytes(10))));
 
         tests.add(expect("Decapsulator null key", DecapsulationException.class, () -> decapsulator.decapsulate(null, MLKEMCipherText.create(CIPHERTEXT))));
         tests.add(expect("Decapsulator short key", DecapsulationException.class, () -> decapsulator.decapsulate(MLKEMDecapsulationKey.create(new byte[10]), MLKEMCipherText.create(CIPHERTEXT))));
@@ -220,29 +262,29 @@ public class ExceptionContractTests {
 
         // Transformer <- Reducer
         tests.add(expectTranslated("Transformer <- ReductionException", TransformerException.class,
-                () -> withFailing(MLKEMTransformer.create(PARAMS), Reducer.class, reducer).transform(POLY)));
+                () -> withFailing(MLKEMTransformer.create(PARAMS), Reducer.class, reducer).transform(poly())));
 
         // Encryptor <- Codec, Hash, Sampler, Transformer
         tests.add(expectTranslated("Encryptor <- CodecException", EncryptionException.class,
-                () -> withFailing(KPKEEncryptor.create(PARAMS), Codec.class, codec).encrypt(EK, BYTES_32, BYTES_32)));
+                () -> withFailing(KPKEEncryptor.create(PARAMS), Codec.class, codec).encrypt(seg(EK), bytes(32), bytes(32), bytes(PARAMS.getCiphertextLength()), SCRATCH)));
         tests.add(expectTranslated("Encryptor <- HashException", EncryptionException.class,
-                () -> withFailing(KPKEEncryptor.create(PARAMS), Hash.class, hash).encrypt(EK, BYTES_32, BYTES_32)));
+                () -> withFailing(KPKEEncryptor.create(PARAMS), Hash.class, hash).encrypt(seg(EK), bytes(32), bytes(32), bytes(PARAMS.getCiphertextLength()), SCRATCH)));
         tests.add(expectTranslated("Encryptor <- SamplerException", EncryptionException.class,
-                () -> withFailing(KPKEEncryptor.create(PARAMS), Sampler.class, sampler).encrypt(EK, BYTES_32, BYTES_32)));
+                () -> withFailing(KPKEEncryptor.create(PARAMS), Sampler.class, sampler).encrypt(seg(EK), bytes(32), bytes(32), bytes(PARAMS.getCiphertextLength()), SCRATCH)));
         tests.add(expectTranslated("Encryptor <- TransformerException", EncryptionException.class,
-                () -> withFailing(KPKEEncryptor.create(PARAMS), Transformer.class, ntt).encrypt(EK, BYTES_32, BYTES_32)));
+                () -> withFailing(KPKEEncryptor.create(PARAMS), Transformer.class, ntt).encrypt(seg(EK), bytes(32), bytes(32), bytes(PARAMS.getCiphertextLength()), SCRATCH)));
 
         // Decryptor <- Codec, Transformer
         tests.add(expectTranslated("Decryptor <- CodecException", DecryptionException.class,
-                () -> withFailing(KPKEDecryptor.create(PARAMS), Codec.class, codec).decrypt(DK_PKE, CIPHERTEXT)));
+                () -> withFailing(KPKEDecryptor.create(PARAMS), Codec.class, codec).decrypt(seg(DK_PKE), seg(CIPHERTEXT), bytes(32), SCRATCH)));
         tests.add(expectTranslated("Decryptor <- TransformerException", DecryptionException.class,
-                () -> withFailing(KPKEDecryptor.create(PARAMS), Transformer.class, ntt).decrypt(DK_PKE, CIPHERTEXT)));
+                () -> withFailing(KPKEDecryptor.create(PARAMS), Transformer.class, ntt).decrypt(seg(DK_PKE), seg(CIPHERTEXT), bytes(32), SCRATCH)));
 
         // Encapsulator <- Hash, Encryptor
         tests.add(expectTranslated("Encapsulator <- HashException", EncapsulationException.class,
-                () -> withFailing(MLKEMEncapsulator.create(PARAMS), Hash.class, hash).encapsulate(KEY_PAIR.getEncapsulationKey(), BYTES_32)));
+                () -> withFailing(MLKEMEncapsulator.create(PARAMS), Hash.class, hash).encapsulate(KEY_PAIR.getEncapsulationKey(), bytes(32))));
         tests.add(expectTranslated("Encapsulator <- EncryptionException", EncapsulationException.class,
-                () -> withFailing(MLKEMEncapsulator.create(PARAMS), Encryptor.class, encryption).encapsulate(KEY_PAIR.getEncapsulationKey(), BYTES_32)));
+                () -> withFailing(MLKEMEncapsulator.create(PARAMS), Encryptor.class, encryption).encapsulate(KEY_PAIR.getEncapsulationKey(), bytes(32))));
 
         // Decapsulator <- Hash, Encryptor, Decryptor
         tests.add(expectTranslated("Decapsulator <- HashException", DecapsulationException.class,
@@ -254,19 +296,19 @@ public class ExceptionContractTests {
 
         // KeyPairGenerator <- Codec, Hash, Sampler, Transformer
         tests.add(expectTranslated("KeyPairGenerator <- CodecException", KeyPairGenerationException.class,
-                () -> withFailing(MLKEMKeyPairGenerator.create(PARAMS), Codec.class, codec).generateKeyPair(BYTES_32, BYTES_32)));
+                () -> withFailing(MLKEMKeyPairGenerator.create(PARAMS), Codec.class, codec).generateKeyPair(bytes(32), bytes(32))));
         tests.add(expectTranslated("KeyPairGenerator <- HashException", KeyPairGenerationException.class,
-                () -> withFailing(MLKEMKeyPairGenerator.create(PARAMS), Hash.class, hash).generateKeyPair(BYTES_32, BYTES_32)));
+                () -> withFailing(MLKEMKeyPairGenerator.create(PARAMS), Hash.class, hash).generateKeyPair(bytes(32), bytes(32))));
         tests.add(expectTranslated("KeyPairGenerator <- SamplerException", KeyPairGenerationException.class,
-                () -> withFailing(MLKEMKeyPairGenerator.create(PARAMS), Sampler.class, sampler).generateKeyPair(BYTES_32, BYTES_32)));
+                () -> withFailing(MLKEMKeyPairGenerator.create(PARAMS), Sampler.class, sampler).generateKeyPair(bytes(32), bytes(32))));
         tests.add(expectTranslated("KeyPairGenerator <- TransformerException", KeyPairGenerationException.class,
-                () -> withFailing(MLKEMKeyPairGenerator.create(PARAMS), Transformer.class, ntt).generateKeyPair(BYTES_32, BYTES_32)));
+                () -> withFailing(MLKEMKeyPairGenerator.create(PARAMS), Transformer.class, ntt).generateKeyPair(bytes(32), bytes(32))));
 
         // InputValidator <- Codec, Hash
         tests.add(expectTranslated("InputValidator <- CodecException", InputValidationException.class,
-                () -> withFailing(MLKEMInputValidator.create(PARAMS), Codec.class, codec).checkEncapsulationKey(EK)));
+                () -> withFailing(MLKEMInputValidator.create(PARAMS), Codec.class, codec).checkEncapsulationKey(seg(EK))));
         tests.add(expectTranslated("InputValidator <- HashException", InputValidationException.class,
-                () -> withFailing(MLKEMInputValidator.create(PARAMS), Hash.class, hash).checkDecapsulationKey(DK)));
+                () -> withFailing(MLKEMInputValidator.create(PARAMS), Hash.class, hash).checkDecapsulationKey(seg(DK))));
 
         // KeyPairChecker <- InputValidator, Encapsulator, Decapsulator
         tests.add(expectTranslated("KeyPairChecker <- InputValidationException", KeyPairCheckException.class,

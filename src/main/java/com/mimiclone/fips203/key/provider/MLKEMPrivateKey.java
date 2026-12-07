@@ -7,12 +7,15 @@ import com.mimiclone.fips203.key.DecapsulationKey;
 import com.mimiclone.fips203.key.encode.KeyEncodingException;
 import com.mimiclone.fips203.key.encode.PrivateKeyFormat;
 import com.mimiclone.fips203.key.encode.mlkem.MLKEMKeyEncoder;
+import com.mimiclone.secure.SecretSegment;
+import com.mimiclone.secure.Wipe;
+import lombok.Getter;
 
 import java.io.Serial;
+import java.lang.foreign.MemorySegment;
 import java.security.KeyRep;
 import java.security.PrivateKey;
 import java.security.spec.NamedParameterSpec;
-import java.util.Arrays;
 
 /**
  * An ML-KEM decapsulation key as a JCA {@link PrivateKey}.
@@ -26,39 +29,38 @@ import java.util.Arrays;
  * d || z so that {@link #getEncoded()} can write the compact RFC 9935 {@code seed} form, which JDK 25 also
  * writes by default. Keys imported only in expanded form are written in the {@code expandedKey} form.
  * <p>
- * {@link #destroy()} zeroes the expanded key and the seed. Afterwards, every accessor throws
+ * The expanded key and the seed are held in native memory owned by the key ({@link SecretSegment}), never on the
+ * Java heap. {@link #copyTo(MemorySegment)} and {@link #asReadOnlySegment()} give access without a heap copy.
+ * {@link #getEncoded()} and {@link #getBytes()} return heap arrays, because the JCA and the 1.x API require them.
+ * <p>
+ * {@link #destroy()} wipes and frees the expanded key and the seed. Afterwards, every accessor throws
  * {@link FIPS203Exception} rather than handing out zeros.
+ * <p>
+ * Serialization writes a {@link KeyRep} holding the PKCS #8 encoding, as for any JCA key.
  */
 public final class MLKEMPrivateKey implements PrivateKey, DecapsulationKey {
 
     @Serial
     private static final long serialVersionUID = 1L;
 
+    @Getter
     private final ParameterSet parameterSet;
-    private final byte[] expandedKey;
-    private final byte[] seed; // null when the key was imported in expanded form only
-    private volatile boolean destroyed;
 
-    /** Package-private: callers go through {@link MLKEMKeys}. Takes ownership of both arrays. */
-    MLKEMPrivateKey(ParameterSet parameterSet, byte[] expandedKey, byte[] seed) {
+    private final transient SecretSegment expandedKey;
+    private final transient SecretSegment seed; // null when the key was imported in expanded form only
+
+    /** Takes ownership of {@code expandedKey} and {@code seed} (which may be null). */
+    MLKEMPrivateKey(ParameterSet parameterSet, SecretSegment expandedKey, SecretSegment seed) {
         this.parameterSet = parameterSet;
         this.expandedKey = expandedKey;
         this.seed = seed;
     }
 
-    public ParameterSet getParameterSet() {
-        return parameterSet;
-    }
-
-    /**
-     * The parameter set as a {@link NamedParameterSpec} (e.g. {@code "ML-KEM-768"}). On JDK 22 and later this
-     * implements {@code java.security.AsymmetricKey.getParams()}.
-     */
     public NamedParameterSpec getParams() {
         return new NamedParameterSpec(parameterSet.getName());
     }
 
-    /** Whether this key holds its 64-byte generation seed (and so encodes in the {@code seed} form). */
+    /** {@code true} if the key keeps its seed, and so encodes in the RFC 9935 {@code seed} form. */
     public boolean hasSeed() {
         return seed != null;
     }
@@ -74,68 +76,107 @@ public final class MLKEMPrivateKey implements PrivateKey, DecapsulationKey {
     }
 
     /**
-     * @return the RFC 9935 DER PKCS #8 encoding: the {@code seed} form if the seed is held, otherwise the
-     *         {@code expandedKey} form
-     * @throws FIPS203Exception if the key has been destroyed
+     * The RFC 9935 PKCS #8 encoding: the {@code seed} form if the key has its seed, otherwise {@code expandedKey}.
+     * The JCA requires a heap array here; the temporary copies made to build it are wiped.
      */
     @Override
     public byte[] getEncoded() {
-        checkNotDestroyed();
+        byte[] material = null;
         try {
-            return seed != null
-                    ? MLKEMKeyEncoder.create().encodePrivateKey(parameterSet, PrivateKeyFormat.SEED, seed, null)
-                    : MLKEMKeyEncoder.create().encodePrivateKey(parameterSet, PrivateKeyFormat.EXPANDED_KEY, null, expandedKey);
+            if (seed != null) {
+                material = seed.toByteArray();
+                return MLKEMKeyEncoder.create().encodePrivateKey(parameterSet, PrivateKeyFormat.SEED, material, null);
+            }
+            material = expandedKey.toByteArray();
+            return MLKEMKeyEncoder.create().encodePrivateKey(parameterSet, PrivateKeyFormat.EXPANDED_KEY, null, material);
+        } catch (IllegalStateException e) {
+            throw destroyedException();
         } catch (KeyEncodingException e) {
             throw new FIPS203Exception(e.getMessage());
+        } finally {
+            Wipe.wipe(material);
         }
     }
 
-    /**
-     * @return a copy of the expanded FIPS 203 decapsulation key dk
-     * @throws FIPS203Exception if the key has been destroyed
-     */
     @Override
     public byte[] getBytes() {
-        checkNotDestroyed();
-        return expandedKey.clone();
+        try {
+            return expandedKey.toByteArray();
+        } catch (IllegalStateException e) {
+            throw destroyedException();
+        }
     }
 
-    /** A copy of the 64-byte seed d || z, or null if this key does not hold it. */
-    byte[] getSeed() {
-        checkNotDestroyed();
-        return seed == null ? null : seed.clone();
+    @Override
+    public int length() {
+        return (int) expandedKey.byteSize();
     }
 
+    @Override
+    public void copyTo(MemorySegment destination) throws FIPS203Exception {
+        if (destination == null || destination.isReadOnly() || destination.byteSize() != expandedKey.byteSize()) {
+            throw new FIPS203Exception("Destination must be a writable segment of %d bytes".formatted(expandedKey.byteSize()));
+        }
+        try {
+            expandedKey.copyTo(destination);
+        } catch (IllegalStateException e) {
+            throw destroyedException();
+        }
+    }
+
+    /** A read-only view of the expanded key's native memory (no copy), valid until the key is destroyed. */
+    @Override
+    public MemorySegment asReadOnlySegment() throws FIPS203Exception {
+        try {
+            return expandedKey.readOnlyView();
+        } catch (IllegalStateException e) {
+            throw destroyedException();
+        }
+    }
+
+    /** A read-only view of the seed's native memory, or null if the key has no seed. For {@link MLKEMKeys}. */
+    MemorySegment seedView() throws FIPS203Exception {
+        if (seed == null) {
+            return null;
+        }
+        try {
+            return seed.readOnlyView();
+        } catch (IllegalStateException e) {
+            throw destroyedException();
+        }
+    }
+
+    /** Wipes and frees the expanded key and the seed. Safe to call more than once, from any thread. */
     @Override
     public void destroy() {
-        Arrays.fill(expandedKey, (byte) 0);
-        if (seed != null) {
-            Arrays.fill(seed, (byte) 0);
+        try {
+            expandedKey.destroy();
+        } finally {
+            if (seed != null) {
+                seed.destroy();
+            }
         }
-        destroyed = true;
     }
 
     @Override
     public boolean isDestroyed() {
-        return destroyed;
+        return expandedKey.isDestroyed();
     }
 
-    private void checkNotDestroyed() {
-        if (destroyed) {
-            throw new FIPS203Exception("Decapsulation Key has been destroyed");
+    /** Equal to another live key with the same parameter set and expanded key (compared in constant time). */
+    @Override
+    public boolean equals(Object other) {
+        if (!(other instanceof MLKEMPrivateKey that) || parameterSet != that.parameterSet) {
+            return false;
+        }
+        try {
+            return ConstantTime.areEqual(expandedKey.readOnlyView(), that.expandedKey.readOnlyView());
+        } catch (IllegalStateException e) {
+            return false;  // one of the keys has been destroyed
         }
     }
 
-    /** Equality on the expanded key, compared in constant time. */
-    @Override
-    public boolean equals(Object other) {
-        return other instanceof MLKEMPrivateKey that
-                && parameterSet == that.parameterSet
-                && !destroyed && !that.destroyed
-                && ConstantTime.areEqual(expandedKey, that.expandedKey);
-    }
-
-    /** Deliberately derived from the parameter set only, so the hash reveals nothing about the secret. */
+    /** Depends only on the parameter set, so it reveals nothing about the key. */
     @Override
     public int hashCode() {
         return parameterSet.hashCode();
@@ -143,10 +184,13 @@ public final class MLKEMPrivateKey implements PrivateKey, DecapsulationKey {
 
     @Override
     public String toString() {
-        return "MLKEMPrivateKey[" + parameterSet.getName() + "]";
+        return "MLKEMPrivateKey[" + parameterSet.getName() + (isDestroyed() ? ", destroyed" : "") + "]";
     }
 
-    /** Serializes as a standard {@link KeyRep} (PKCS #8), resolved through {@code KeyFactory.getInstance("ML-KEM")}. */
+    private static FIPS203Exception destroyedException() {
+        return new FIPS203Exception("Decapsulation Key has been destroyed");
+    }
+
     @Serial
     private Object writeReplace() {
         return new KeyRep(KeyRep.Type.PRIVATE, getAlgorithm(), getFormat(), getEncoded());

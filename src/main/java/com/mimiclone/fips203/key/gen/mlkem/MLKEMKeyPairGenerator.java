@@ -1,5 +1,6 @@
 package com.mimiclone.fips203.key.gen.mlkem;
 
+import com.mimiclone.fips203.FIPS203Exception;
 import com.mimiclone.fips203.ParameterSet;
 import com.mimiclone.fips203.codec.Codec;
 import com.mimiclone.fips203.codec.CodecException;
@@ -10,20 +11,32 @@ import com.mimiclone.fips203.hash.mlkem.MLKEMHash;
 import com.mimiclone.fips203.key.KeyPair;
 import com.mimiclone.fips203.key.gen.KeyPairGeneration;
 import com.mimiclone.fips203.key.gen.KeyPairGenerationException;
+import com.mimiclone.fips203.key.mlkem.MLKEMDecapsulationKey;
+import com.mimiclone.fips203.key.mlkem.MLKEMEncapsulationKey;
 import com.mimiclone.fips203.key.mlkem.MLKEMKeyPair;
-import com.mimiclone.fips203.sample.mlkem.MLKEMSampler;
 import com.mimiclone.fips203.sample.Sampler;
 import com.mimiclone.fips203.sample.SamplerException;
-import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
+import com.mimiclone.fips203.sample.mlkem.MLKEMSampler;
 import com.mimiclone.fips203.transform.Transformer;
 import com.mimiclone.fips203.transform.TransformerException;
+import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
+import com.mimiclone.secure.SecureArena;
+import com.mimiclone.secure.Workspace;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
-import java.nio.ByteBuffer;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 
-import static com.mimiclone.CryptoUtils.zero;
+import static com.mimiclone.fips203.poly.Polynomials.*;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 
+/**
+ * ML-KEM key generation (FIPS 203 Algorithms 13 and 16).
+ * <p>
+ * Every intermediate value, including the seeds rho and sigma, the secret vectors s and e, and the expanded
+ * decapsulation key, lives in one {@link Workspace} that is wiped and freed before {@link #generateKeyPair} returns.
+ */
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class MLKEMKeyPairGenerator implements KeyPairGeneration {
 
@@ -52,233 +65,115 @@ public final class MLKEMKeyPairGenerator implements KeyPairGeneration {
     }
 
     /**
-     * Implements Algorithm 16 (ML-KEM.KeyGen_internal) of the FIPS203 Specification
+     * Implements Algorithm 16 (ML-KEM.KeyGen_internal) of the FIPS203 Specification.
      *
-     * @param d A byte array of exactly length 32 of randomly generated noise
-     * @param z A byte array of exactly length 32 of randomly generated noise
-     *
-     * @return FIPS203KeyPair
-     * @throws KeyPairGenerationException if an argument is null or the wrong length, or a lower-level
-     *         component fails
+     * @param d 32 bytes of randomness
+     * @param z 32 bytes of randomness
+     * @param keyArena where to allocate the decapsulation key, or null for memory the key owns
+     * @return the key pair
+     * @throws KeyPairGenerationException if an argument is null or the wrong length, or a lower-level component fails
      */
     @Override
-    public KeyPair generateKeyPair(byte[] d, byte[] z) throws KeyPairGenerationException {
+    public KeyPair generateKeyPair(MemorySegment d, MemorySegment z, SecureArena keyArena) throws KeyPairGenerationException {
 
         // Ensure d, z exist and are 32 bytes long
-        if (d == null || d.length != 32 || z == null || z.length != 32) {
+        if (!hasBytes(d, 32) || !hasBytes(z, 32)) {
             throw new KeyPairGenerationException("Entropy sources 'd' and 'z' must be 32 bytes");
         }
 
-        try {
-            return generateKeyPairValidated(d, z);
-        } catch (CodecException | HashException | SamplerException | TransformerException e) {
+        try (Workspace workspace = Workspace.open(operationWorkspaceBytes(parameterSet.getK()))) {
+            return generateKeyPairValidated(d, z, workspace, keyArena);
+        } catch (CodecException | HashException | SamplerException | TransformerException | FIPS203Exception e) {
+            // FIPS203Exception: keyArena was closed
             throw new KeyPairGenerationException(e.getMessage());
         }
     }
 
-    private KeyPair generateKeyPairValidated(byte[] d, byte[] z) {
+    private KeyPair generateKeyPairValidated(MemorySegment d, MemorySegment z, Workspace workspace, SecureArena keyArena) {
 
-        // It is the responsibility of the caller to destroy the memory they passed in by reference.
-        // We will only work on local copies, which will be destroyed after last use.
-        byte[] dLocal = d.clone();
-        byte[] zLocal = z.clone();
+        int k = parameterSet.getK();
 
-        // Call K-PKE.KeyGen
-        KeyPair baseKeyPair = generateKPKE(dLocal); // LAST USE: dLocal
+        // dk = dkPKE || ek || H(ek) || z, assembled in place
+        MemorySegment ek = workspace.allocate(parameterSet.getEncapsulationKeyLength());
+        MemorySegment dk = workspace.allocate(parameterSet.getDecapsulationKeyLength());
 
-        // ZERO: dLocal
-        zero(dLocal);
+        // Line 1: (ekPKE, dkPKE) <- K-PKE.KeyGen(d); ek = ekPKE
+        generateKPKE(d, ek, dk.asSlice(0, 384L * k), workspace);
 
-        // Retrieve bytes array for the pke keys
-        byte[] ekPKE = baseKeyPair.getEncapsulationKey().getBytes();
-        byte[] dkPKE = baseKeyPair.getDecapsulationKey().getBytes(); // LAST USE: baseKeyPair
+        // Line 3: dk <- dkPKE || ek || H(ek) || z
+        MemorySegment.copy(ek, 0, dk, 384L * k, ek.byteSize());
+        hash.hHash(ek, dk.asSlice(768L * k + 32, 32));
+        MemorySegment.copy(z, 0, dk, 768L * k + 64, 32);
 
-        // ZERO: baseKeyPair
-        baseKeyPair.getEncapsulationKey().destroy();
-        baseKeyPair.getDecapsulationKey().destroy();
-
-        // Hash the encapsulation key
-        byte[] ekHash = hash.hHash(ekPKE);
-
-        // Allocate byte array for composite decaps key
-        byte[] dkResult = new byte[dkPKE.length + ekPKE.length + ekHash.length + zLocal.length];
-
-        // Wrap in a buffer to fill and fill the result
-        // It doesn't matter if the ByteBuffer wrapper sticks around in memory as long as the wrapped memory is cleared.
-        ByteBuffer dkResultBuffer = ByteBuffer.wrap(dkResult);
-        dkResultBuffer.put(dkPKE)
-                .put(ekPKE)
-                .put(ekHash) // LAST USE: ekHash
-                .put(zLocal); // LAST USE: zLocal
-
-        // ZERO: ekHash
-        zero(ekHash);
-
-        // ZERO: zLocal
-        zero(zLocal);
-
-        // Create result keypair
-        // The implementation itself will make a copy of the key bytes, so we don't need to
-        // worry about it being modified by outside code.
-        KeyPair keyPair = MLKEMKeyPair.fromBytes(ekPKE, dkResult);  // LAST USE: ekPKE, dkResult
-
-        // ZERO: dkResult
-        zero(dkResult);
-
-        // ZERO: ekPKE
-        zero(ekPKE);
-
-        // ZERO: dkPKE
-        zero(dkPKE);
-
-        // Return result value
-        // Caller is responsible for destroying the KeyPair once they are done
-        return keyPair;
-
+        // The decapsulation key copies dk into its own native memory; ek is public and is kept on the heap
+        MLKEMDecapsulationKey decapsulationKey = keyArena == null
+                ? MLKEMDecapsulationKey.create(dk)
+                : MLKEMDecapsulationKey.create(dk, keyArena);
+        return new MLKEMKeyPair(MLKEMEncapsulationKey.create(ek), decapsulationKey);
     }
 
     /**
-     * Implements Algorithm 13 of the FIPS203 Specification.
-     * This is described in Section 5.1 of the August 13 Spec Release starting on Page 28
-     *
-     * @param d An array of exactly 32 randomly generated bytes.
-     *
-     * @return An initial FIPS203KeyPair instance
+     * Implements Algorithm 13 (K-PKE.KeyGen) of the FIPS203 Specification, writing ekPKE into {@code ekPKE} and dkPKE
+     * into {@code dkPKE}.
      */
-    KeyPair generateKPKE(byte[] d) {
+    private void generateKPKE(MemorySegment d, MemorySegment ekPKE, MemorySegment dkPKE, SegmentAllocator scratch) {
 
-        // Ensure d exists and is 32 bytes long
-        if (d == null || d.length != 32) {
-            throw new KeyPairGenerationException("Entropy source 'd' must be 32 bytes");
-        }
-
-        // It is the responsibility of the caller to destroy the memory they passed in by reference.
-        // We will only work on local copies, which will be destroyed after last use.
-        byte[] dLocal = d.clone();
-
-        // Get k as a byte value from parameter set
         int k = parameterSet.getK();
-        byte[] kb = { (byte) k };
+        byte n = 0;
 
-        // 1: Expand 32 + 1 bytes to two pseudorandom 32-byte seeds
-        byte[] dk = new byte[33];
-        ByteBuffer buffer = ByteBuffer.wrap(dk);
-        buffer.put(dLocal); // LAST USE: dLocal
-        buffer.put(kb); // LAST USE: kb
+        // Line 1: (rho, sigma) <- G(d || k)
+        MemorySegment kByte = scratch.allocate(1);
+        kByte.set(JAVA_BYTE, 0, (byte) k);
+        MemorySegment rhoAndSigma = scratch.allocate(64);
+        hash.gHash(rhoAndSigma, d, kByte);
+        MemorySegment rho = rhoAndSigma.asSlice(0, 32);
+        MemorySegment sigma = rhoAndSigma.asSlice(32, 32);
 
-        // ZERO: dLocal
-        zero(dLocal);
-
-        // ZERO: kb
-        zero(kb);
-
-        // Generate the combined seeds
-        byte[] rhoAndSigma = hash.gHash(dk); // LAST USE: dk
-
-        // ZERO: dk
-        zero(dk);
-
-        if (rhoAndSigma == null || rhoAndSigma.length != 64) {
-            throw new KeyPairGenerationException("Unable to generate 'rho' and 'sigma' 32-byte seed values");
-        }
-
-        // Wrap rhoAndSigma in a ByteBuffer for future reads
-        ByteBuffer rhoAndSigmaBuffer = ByteBuffer.wrap(rhoAndSigma);
-
-        // Split out rho
-        byte[] rho = new byte[32];
-        rhoAndSigmaBuffer.get(rho);
-
-        // Split out sigma
-        byte[] sigma = new byte[32];
-        rhoAndSigmaBuffer.get(sigma); // LAST USE: rhoAndSigma
-
-        // ZERO: rhoAndSigma
-        zero(rhoAndSigma);
-
-        int n = 0;
-
-        int[][][] aHatMatrix = new int[k][k][256];
-
-        // Generate A hat matrix
+        // Lines 3-7: A-hat[i][j] <- SampleNTT(rho || j || i)
+        MemorySegment aHat = allocate(scratch, k * k);
         for (int i = 0; i < k; i++) {
             for (int j = 0; j < k; j++) {
-                aHatMatrix[i][j] = sampler.sampleNTT(rho, (byte) j, (byte) i);
+                sampler.sampleNTT(rho, (byte) j, (byte) i, entry(aHat, k, i, j));
             }
         }
 
-        // Generate s
-        int[][] s = new int[k][256];
+        // Lines 8-11: s[i] <- SamplePolyCBD_eta1(PRF_eta1(sigma, N))
+        MemorySegment prf = scratch.allocate(64L * parameterSet.getEta1());
+        MemorySegment s = allocate(scratch, k);
         for (int i = 0; i < k; i++) {
-            s[i] = sampler.samplePolyCBDEta1(hash.prfEta1(sigma, (byte) n));
-            n++;
+            hash.prfEta1(sigma, n++, prf);
+            sampler.samplePolyCBDEta1(prf, element(s, i));
         }
 
-        // Generate e
-        int[][] e = new int[k][256];
+        // Lines 12-15: e[i] <- SamplePolyCBD_eta1(PRF_eta1(sigma, N))
+        MemorySegment e = allocate(scratch, k);
         for (int i = 0; i < k; i++) {
-            e[i] = sampler.samplePolyCBDEta1(hash.prfEta1(sigma, (byte) n));
-            n++;
+            hash.prfEta1(sigma, n++, prf);
+            sampler.samplePolyCBDEta1(prf, element(e, i));
         }
 
-        // Calculate sHat
-        int[][] sHat = new int[k][256];
+        // Lines 16-17: sHat <- NTT(s), eHat <- NTT(e), in place
         for (int i = 0; i < k; i++) {
-            sHat[i] = ntt.transform(s[i]); // LAST USE: s
+            ntt.transform(element(s, i));
+            ntt.transform(element(e, i));
         }
 
-        // ZERO: s
-        zero(s);
-
-        // Calculate eHat
-        int[][] eHat = new int[k][256];
+        // Line 18: tHat <- A-hat o sHat + eHat
+        MemorySegment tHat = allocate(scratch, k);
+        ntt.matrixVectorMultiply(aHat, s, false, tHat);
         for (int i = 0; i < k; i++) {
-            eHat[i] = ntt.transform(e[i]); // LAST USE: e
+            ntt.add(element(tHat, i), element(e, i), element(tHat, i));
         }
 
-        // ZERO: e
-        zero(e);
-
-        // Noisy linear system in NTT domain
-        int[][] tHat = ntt.matrixAdd(ntt.matrixMultiply(aHatMatrix, sHat), eHat); // LAST USE: aHatMatrix, eHat
-
-        // ZERO: aHatMatrix, eHat
-        zero(aHatMatrix);
-        zero(eHat);
-
-        // ByteEncode ekPKE and append rho
-        byte[] ekPKE = new byte[384*k+32];
-        ByteBuffer ekPKEBuffer = ByteBuffer.wrap(ekPKE);
+        // Line 19: ekPKE <- ByteEncode_12(tHat) || rho
         for (int i = 0; i < k; i++) {
-            ekPKEBuffer.put(codec.byteEncode(12, tHat[i]));
+            codec.byteEncode(12, element(tHat, i), ekPKE.asSlice(384L * i, 384));
         }
-        ekPKEBuffer.put(rho); // LAST USE: rho
+        MemorySegment.copy(rho, 0, ekPKE, 384L * k, 32);
 
-        // ZERO: rho
-        zero(rho);
-
-        // ByteEncode dkPKE
-        byte[] dkPKE = new byte[384*k];
-        ByteBuffer dkPKEBuffer = ByteBuffer.wrap(dkPKE);
+        // Line 20: dkPKE <- ByteEncode_12(sHat)
         for (int i = 0; i < k; i++) {
-            dkPKEBuffer.put(codec.byteEncode(12, sHat[i])); // LAST USE: sHat
+            codec.byteEncode(12, element(s, i), dkPKE.asSlice(384L * i, 384));
         }
-
-        // ZERO: sHat
-        zero(sHat);
-
-        // Create and a result object wrapping the keypair
-        // This will make copies of the byte arrays, and we will destroy the originals
-        KeyPair keyPair = MLKEMKeyPair.fromBytes(ekPKE, dkPKE); // LAST USE: ekPKE, dkPKE
-
-        // ZERO: ekPKE
-        zero(ekPKE);
-
-        // ZERO: dkPKE
-        zero(dkPKE);
-
-        // Return result
-        return keyPair;
     }
-
 }

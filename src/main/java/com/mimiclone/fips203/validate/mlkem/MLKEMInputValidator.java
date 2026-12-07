@@ -9,12 +9,14 @@ import com.mimiclone.fips203.codec.mlkem.MLKEMCodec;
 import com.mimiclone.fips203.hash.Hash;
 import com.mimiclone.fips203.hash.HashException;
 import com.mimiclone.fips203.hash.mlkem.MLKEMHash;
+import com.mimiclone.fips203.poly.Polynomials;
 import com.mimiclone.fips203.validate.InputValidationException;
 import com.mimiclone.fips203.validate.InputValidator;
+import com.mimiclone.secure.Workspace;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
-import java.util.Arrays;
+import java.lang.foreign.MemorySegment;
 
 /**
  * ML-KEM implementation of the FIPS 203 Section 7.2 and 7.3 input checks.
@@ -28,7 +30,7 @@ import java.util.Arrays;
  * Ciphertexts of the correct length are never rejected; they go through implicit rejection in
  * Algorithm 18 instead.
  * <p>
- * This class is stateless and thread-safe. It does not keep or modify the arrays passed to it.
+ * This class is stateless and thread-safe. It does not keep or modify the segments passed to it.
  */
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class MLKEMInputValidator implements InputValidator {
@@ -55,30 +57,32 @@ public final class MLKEMInputValidator implements InputValidator {
      * The encapsulation key is public, so this check need not be constant time.
      */
     @Override
-    public void checkEncapsulationKey(byte[] ek) throws InputValidationException {
+    public void checkEncapsulationKey(MemorySegment ek) throws InputValidationException {
 
+        // Type check
         if (ek == null) {
             throw new InputValidationException("Encapsulation Key must not be null");
         }
-
-        if (ek.length != parameterSet.getEncapsulationKeyLength()) {
+        if (ek.byteSize() != parameterSet.getEncapsulationKeyLength()) {
             throw new InputValidationException("Encapsulation Key has incorrect Length");
         }
 
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            byte[] polyBytes = Arrays.copyOfRange(ek, 384 * i, 384 * (i + 1));
-            byte[] reEncoded;
-            try {
-                reEncoded = codec.byteEncode(12, codec.byteDecode(12, polyBytes));
-            } catch (CodecException e) {
-                throw new InputValidationException(e.getMessage());
+        // Modulus check, one 384-byte polynomial at a time (ek is public, so this need not be constant time)
+        try (Workspace workspace = Workspace.open(Polynomials.BYTES + 384)) {
+            MemorySegment polynomial = Polynomials.allocate(workspace, 1);
+            MemorySegment reEncoded = workspace.allocate(384);
+            for (int i = 0; i < parameterSet.getK(); i++) {
+                MemorySegment polyBytes = ek.asSlice(384L * i, 384);
+                codec.byteDecode(12, polyBytes, polynomial);
+                codec.byteEncode(12, polynomial, reEncoded);
+                if (MemorySegment.mismatch(reEncoded, 0, 384, polyBytes, 0, 384) != -1) {
+                    throw new InputValidationException(
+                            "Encapsulation Key failed the modulus check (coefficient not reduced mod q)");
+                }
             }
-            if (!Arrays.equals(reEncoded, polyBytes)) {
-                throw new InputValidationException(
-                        "Encapsulation Key failed the modulus check (coefficient not reduced mod q)");
-            }
+        } catch (CodecException e) {
+            throw new InputValidationException(e.getMessage());
         }
-
     }
 
     /**
@@ -92,23 +96,26 @@ public final class MLKEMInputValidator implements InputValidator {
      * constant time anyway.
      */
     @Override
-    public void checkDecapsulationKey(byte[] dk) throws InputValidationException {
+    public void checkDecapsulationKey(MemorySegment dk) throws InputValidationException {
 
+        // Type check
         if (dk == null) {
             throw new InputValidationException("Decapsulation Key must not be null");
         }
-
-        if (dk.length != parameterSet.getDecapsulationKeyLength()) {
+        if (dk.byteSize() != parameterSet.getDecapsulationKeyLength()) {
             throw new InputValidationException("Decapsulation Key has incorrect Length");
         }
 
+        // Hash check: H(dk[384k : 768k + 32]) == dk[768k + 32 : 768k + 64]
         int k = parameterSet.getK();
-        byte[] embeddedEk = Arrays.copyOfRange(dk, 384 * k, 768 * k + 32);
-        byte[] embeddedHash = Arrays.copyOfRange(dk, 768 * k + 32, 768 * k + 64);
+        MemorySegment embeddedEk = dk.asSlice(384L * k, 384L * k + 32);
+        MemorySegment embeddedHash = dk.asSlice(768L * k + 32, 32);
 
         boolean hashMatches;
-        try {
-            hashMatches = ConstantTime.areEqual(hash.hHash(embeddedEk), embeddedHash);
+        try (Workspace workspace = Workspace.open(32)) {
+            MemorySegment computedHash = workspace.allocate(32);
+            hash.hHash(embeddedEk, computedHash);
+            hashMatches = ConstantTime.areEqual(computedHash, embeddedHash);
         } catch (HashException | FIPS203Exception e) {
             throw new InputValidationException(e.getMessage());
         }
@@ -117,22 +124,19 @@ public final class MLKEMInputValidator implements InputValidator {
             throw new InputValidationException(
                     "Decapsulation Key failed the hash check (embedded H(ek) does not match)");
         }
-
     }
 
     /**
      * Section 7.3, ciphertext type check (step 1): {@code c} is {@code 32(du * k + dv)} bytes.
      */
     @Override
-    public void checkCipherText(byte[] c) throws InputValidationException {
+    public void checkCipherText(MemorySegment c) throws InputValidationException {
 
         if (c == null) {
             throw new InputValidationException("CipherText must not be null");
         }
-
-        if (c.length != parameterSet.getCiphertextLength()) {
+        if (c.byteSize() != parameterSet.getCiphertextLength()) {
             throw new InputValidationException("CipherText has incorrect Length");
         }
-
     }
 }

@@ -19,14 +19,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import javax.crypto.DecapsulateException;
 import javax.crypto.KEM;
 import javax.crypto.SecretKey;
-import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
-import java.security.InvalidParameterException;
-import java.security.KeyFactory;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.PrivateKey;
-import java.security.PublicKey;
+import java.security.*;
 import java.security.spec.NamedParameterSpec;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -35,16 +28,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-import static com.mimiclone.fips203.provider.ProviderTestSupport.PROVIDER;
-import static com.mimiclone.fips203.provider.ProviderTestSupport.concat;
-import static com.mimiclone.fips203.provider.ProviderTestSupport.hex;
-import static com.mimiclone.fips203.provider.ProviderTestSupport.parameterSet;
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static com.mimiclone.fips203.provider.ProviderTestSupport.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /** KeyPairGenerator and KEM through the JCA APIs, including the NIST ACVP vectors. */
 public class JcaOperationsTests {
@@ -98,7 +83,7 @@ public class JcaOperationsTests {
         KeyPairGenerator fixed = KeyPairGenerator.getInstance("ML-KEM-768", PROVIDER);
         assertThrows(InvalidAlgorithmParameterException.class, () -> fixed.initialize(new NamedParameterSpec("ML-KEM-512")));
         assertThrows(InvalidAlgorithmParameterException.class, () -> fixed.initialize(new NamedParameterSpec("X25519")));
-        assertThrows(InvalidAlgorithmParameterException.class, () -> fixed.initialize((NamedParameterSpec) null));
+        assertThrows(InvalidAlgorithmParameterException.class, () -> fixed.initialize(null));
         assertThrows(InvalidParameterException.class, () -> fixed.initialize(768));
     }
 
@@ -249,20 +234,21 @@ public class JcaOperationsTests {
         KEM.Encapsulator encapsulator = kem.newEncapsulator(keyPair.getPublic());
         KEM.Decapsulator decapsulator = kem.newDecapsulator(keyPair.getPrivate());
 
-        ExecutorService executor = Executors.newFixedThreadPool(8);
-        try {
-            List<Future<Boolean>> results = new ArrayList<>();
-            for (int i = 0; i < 400; i++) {
-                results.add(executor.submit(() -> {
-                    KEM.Encapsulated sent = encapsulator.encapsulate();
-                    return Arrays.equals(sent.key().getEncoded(), decapsulator.decapsulate(sent.encapsulation()).getEncoded());
-                }));
+        try (ExecutorService executor = Executors.newFixedThreadPool(8)) {
+            try {
+                List<Future<Boolean>> results = new ArrayList<>();
+                for (int i = 0; i < 400; i++) {
+                    results.add(executor.submit(() -> {
+                        KEM.Encapsulated sent = encapsulator.encapsulate();
+                        return Arrays.equals(sent.key().getEncoded(), decapsulator.decapsulate(sent.encapsulation()).getEncoded());
+                    }));
+                }
+                for (Future<Boolean> result : results) {
+                    assertTrue(result.get());
+                }
+            } finally {
+                executor.shutdownNow();
             }
-            for (Future<Boolean> result : results) {
-                assertTrue(result.get());
-            }
-        } finally {
-            executor.shutdownNow();
         }
     }
 

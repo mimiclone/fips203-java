@@ -20,16 +20,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.InputStream;
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests for the input checks in FIPS 203 Section 7.2 (Encaps) and 7.3 (Decaps): the validator itself,
@@ -56,6 +51,11 @@ public class InputValidationTests {
         return out;
     }
 
+    /** A heap segment over {@code bytes} (or null), for passing test arrays to the validator. */
+    private static MemorySegment segment(byte[] bytes) {
+        return bytes == null ? null : MemorySegment.ofArray(bytes);
+    }
+
     /** Asserts that {@code check} throws {@link InputValidationException} with a message containing {@code expected}. */
     private static void assertRejected(String expected, org.junit.jupiter.api.function.Executable check, String label) {
         InputValidationException e = assertThrows(InputValidationException.class, check, label);
@@ -72,9 +72,9 @@ public class InputValidationTests {
         KeyPair keyPair = fips203.generateKeyPair();
         byte[] c = fips203.encapsulate(keyPair.getEncapsulationKey()).getCipherText().getBytes();
 
-        assertDoesNotThrow(() -> validator.checkEncapsulationKey(keyPair.getEncapsulationKey().getBytes()));
-        assertDoesNotThrow(() -> validator.checkDecapsulationKey(keyPair.getDecapsulationKey().getBytes()));
-        assertDoesNotThrow(() -> validator.checkCipherText(c));
+        assertDoesNotThrow(() -> validator.checkEncapsulationKey(segment(keyPair.getEncapsulationKey().getBytes())));
+        assertDoesNotThrow(() -> validator.checkDecapsulationKey(segment(keyPair.getDecapsulationKey().getBytes())));
+        assertDoesNotThrow(() -> validator.checkCipherText(segment(c)));
     }
 
     @ParameterizedTest
@@ -89,12 +89,12 @@ public class InputValidationTests {
         for (int position : positions) {
             for (int value : new int[] {Q, Q + 1, 4095}) {
                 byte[] unreduced = withCoefficient(ek, position, value);
-                assertRejected("modulus check", () -> validator.checkEncapsulationKey(unreduced),
+                assertRejected("modulus check", () -> validator.checkEncapsulationKey(segment(unreduced)),
                         "coefficient %d = %d".formatted(position, value));
             }
             // q - 1 is reduced and must be accepted
             byte[] reduced = withCoefficient(ek, position, Q - 1);
-            assertDoesNotThrow(() -> validator.checkEncapsulationKey(reduced));
+            assertDoesNotThrow(() -> validator.checkEncapsulationKey(segment(reduced)));
         }
     }
 
@@ -105,7 +105,7 @@ public class InputValidationTests {
         InputValidator validator = MLKEMInputValidator.create(params);
         byte[] ek = MimicloneFIPS203.create(params).generateKeyPair().getEncapsulationKey().getBytes();
         Arrays.fill(ek, ek.length - 32, ek.length, (byte) 0xFF);
-        assertDoesNotThrow(() -> validator.checkEncapsulationKey(ek));
+        assertDoesNotThrow(() -> validator.checkEncapsulationKey(segment(ek)));
     }
 
     @ParameterizedTest
@@ -117,11 +117,11 @@ public class InputValidationTests {
 
         byte[] badHash = dk.clone();
         badHash[768 * k + 32 + 31] ^= 0x01;   // last byte of the embedded H(ek)
-        assertRejected("hash check", () -> validator.checkDecapsulationKey(badHash), "modified H(ek)");
+        assertRejected("hash check", () -> validator.checkDecapsulationKey(segment(badHash)), "modified H(ek)");
 
         byte[] badEmbeddedEk = dk.clone();
         badEmbeddedEk[384 * k] ^= (byte) 0x80; // first byte of the embedded ek
-        assertRejected("hash check", () -> validator.checkDecapsulationKey(badEmbeddedEk), "modified embedded ek");
+        assertRejected("hash check", () -> validator.checkDecapsulationKey(segment(badEmbeddedEk)), "modified embedded ek");
     }
 
     @ParameterizedTest
@@ -133,14 +133,14 @@ public class InputValidationTests {
             byte[] ek = new byte[params.getEncapsulationKeyLength() + delta];
             byte[] dk = new byte[params.getDecapsulationKeyLength() + delta];
             byte[] c = new byte[params.getCiphertextLength() + delta];
-            assertRejected("incorrect Length", () -> validator.checkEncapsulationKey(ek), "ek length " + ek.length);
-            assertRejected("incorrect Length", () -> validator.checkDecapsulationKey(dk), "dk length " + dk.length);
-            assertRejected("incorrect Length", () -> validator.checkCipherText(c), "c length " + c.length);
+            assertRejected("incorrect Length", () -> validator.checkEncapsulationKey(segment(ek)), "ek length " + ek.length);
+            assertRejected("incorrect Length", () -> validator.checkDecapsulationKey(segment(dk)), "dk length " + dk.length);
+            assertRejected("incorrect Length", () -> validator.checkCipherText(segment(c)), "c length " + c.length);
         }
-        assertRejected("incorrect Length", () -> validator.checkEncapsulationKey(new byte[0]), "empty ek");
-        assertRejected("must not be null", () -> validator.checkEncapsulationKey(null), "null ek");
-        assertRejected("must not be null", () -> validator.checkDecapsulationKey(null), "null dk");
-        assertRejected("must not be null", () -> validator.checkCipherText(null), "null c");
+        assertRejected("incorrect Length", () -> validator.checkEncapsulationKey(segment(new byte[0])), "empty ek");
+        assertRejected("must not be null", () -> validator.checkEncapsulationKey(segment(null)), "null ek");
+        assertRejected("must not be null", () -> validator.checkDecapsulationKey(segment(null)), "null dk");
+        assertRejected("must not be null", () -> validator.checkCipherText(segment(null)), "null c");
     }
 
     // ---- Enforcement in the public API ----------------------------------------------------------------

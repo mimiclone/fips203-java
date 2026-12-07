@@ -3,20 +3,15 @@ package com.mimiclone.fips203.key.gen.provider;
 import com.mimiclone.fips203.ParameterSet;
 import com.mimiclone.fips203.key.encode.KeyEncoder;
 import com.mimiclone.fips203.key.provider.MLKEMKeys;
+import com.mimiclone.secure.SecureArena;
+import com.mimiclone.secure.Wipe;
 
-import java.security.DrbgParameters;
-import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
-import java.security.InvalidParameterException;
-import java.security.KeyPair;
-import java.security.KeyPairGeneratorSpi;
-import java.security.NoSuchAlgorithmException;
-import java.security.ProviderException;
-import java.security.SecureRandom;
+import java.lang.foreign.MemorySegment;
+import java.security.*;
 import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.NamedParameterSpec;
 
-import static com.mimiclone.CryptoUtils.zero;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 
 /**
  * JCA {@code KeyPairGenerator} for ML-KEM (FIPS 203 Algorithm 19, ML-KEM.KeyGen).
@@ -85,17 +80,21 @@ public final class MLKEMKeyGenerationProvider extends KeyPairGeneratorSpi {
 
     @Override
     public KeyPair generateKeyPair() {
-        // FIPS203:Algorithm19:Lines1-2 -> d and z, 32 random bytes each (as one 64-byte seed d || z)
-        byte[] seed = new byte[KeyEncoder.SEED_LENGTH];
-        try {
-            randomSource().nextBytes(seed);
+        // FIPS203:Algorithm19:Lines1-2 -> d and z, 32 random bytes each (as one 64-byte seed d || z). SecureRandom
+        // can only fill a heap array, so the seed is moved into wiped native memory at once and the array is wiped.
+        byte[] randomBytes = new byte[KeyEncoder.SEED_LENGTH];
+        try (SecureArena arena = SecureArena.ofConfined()) {
+            MemorySegment seed;
+            try {
+                randomSource().nextBytes(randomBytes);
+                seed = arena.allocateFrom(JAVA_BYTE, randomBytes);
+            } finally {
+                Wipe.wipe(randomBytes);
+            }
             return MLKEMKeys.keyPairFromSeed(parameterSet, seed);
         } catch (InvalidKeyException e) {
             // Not reachable for a correctly sized seed; report as a provider failure
             throw new ProviderException("ML-KEM key generation failed: " + e.getMessage());
-        } finally {
-            // ZERO: the seed (the private key holds its own copy)
-            zero(seed);
         }
     }
 

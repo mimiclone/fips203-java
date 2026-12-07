@@ -6,13 +6,16 @@ import com.mimiclone.fips203.codec.CodecException;
 import com.mimiclone.fips203.codec.mlkem.MLKEMCodec;
 import com.mimiclone.fips203.decrypt.DecryptionException;
 import com.mimiclone.fips203.decrypt.Decryptor;
-import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
 import com.mimiclone.fips203.transform.Transformer;
 import com.mimiclone.fips203.transform.TransformerException;
+import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
-import java.nio.ByteBuffer;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+
+import static com.mimiclone.fips203.poly.Polynomials.*;
 
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public class KPKEDecryptor implements Decryptor {
@@ -32,87 +35,76 @@ public class KPKEDecryptor implements Decryptor {
     /**
      * Implements Algorithm 15 (K-PKE.Decrypt) of the FIPS203 Standard.
      *
-     * @param dkPKE An array of {@code 384*k} bytes representing the decryption key.
-     * @param cipherText An array of {@code 32(du*k + dv)} bytes.
-     * @return The 32-byte decrypted message.
+     * @param dkPKE      {@code 384k} bytes: the decryption key
+     * @param cipherText {@code 32(du*k + dv)} bytes
+     * @param message    32 bytes, written with the decrypted message
+     * @param scratch    where the intermediate polynomials are allocated
      * @throws DecryptionException if an argument is null or the wrong length, or a lower-level component fails
      */
     @Override
-    public byte[] decrypt(byte[] dkPKE, byte[] cipherText) throws DecryptionException {
+    public void decrypt(MemorySegment dkPKE, MemorySegment cipherText, MemorySegment message, SegmentAllocator scratch)
+            throws DecryptionException {
+
+        int k = parameterSet.getK();
 
         // Validate inputs (lengths are public)
-        if (dkPKE == null || dkPKE.length != 384 * parameterSet.getK()) {
-            throw new DecryptionException("Decryption key must be %d bytes".formatted(384 * parameterSet.getK()));
+        if (!hasBytes(dkPKE, 384L * k)) {
+            throw new DecryptionException("Decryption key must be %d bytes".formatted(384 * k));
         }
-        if (cipherText == null || cipherText.length != parameterSet.getCiphertextLength()) {
+        if (!hasBytes(cipherText, parameterSet.getCiphertextLength())) {
             throw new DecryptionException("CipherText must be %d bytes".formatted(parameterSet.getCiphertextLength()));
+        }
+        if (!hasBytes(message, 32) || message.isReadOnly()) {
+            throw new DecryptionException("Message output must be a writable 32-byte segment");
+        }
+        if (scratch == null) {
+            throw new DecryptionException("Scratch allocator must not be null");
         }
 
         try {
-            return decryptValidated(dkPKE, cipherText);
+            decryptValidated(dkPKE, cipherText, message, scratch);
         } catch (CodecException | TransformerException e) {
             throw new DecryptionException(e.getMessage());
         }
     }
 
-    private byte[] decryptValidated(byte[] dkPKE, byte[] cipherText) {
+    private void decryptValidated(MemorySegment dkPKE, MemorySegment cipherText, MemorySegment message,
+                                  SegmentAllocator scratch) {
 
-        // Wrap cipherText in a buffer
-        ByteBuffer cipherTextBuffer = ByteBuffer.wrap(cipherText);
+        int k = parameterSet.getK();
+        int du = parameterSet.getDu();
+        int dv = parameterSet.getDv();
 
-        // ALGO 1: Extract c1
-        byte[] c1 = new byte[32 * parameterSet.getDu() * parameterSet.getK()];
-        cipherTextBuffer.get(c1);
-
-        // ALGO 2: Extract c2
-        byte[] c2 = new byte[32 * parameterSet.getDv()];
-        cipherTextBuffer.get(c2);
-
-        // Setup up processing buffer c1
-        ByteBuffer c1ChunkBuffer = ByteBuffer.wrap(c1);
-
-        // ALGO 3: Calculate uPrime
-        int[][] uPrime = new int[parameterSet.getK()][];
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            byte[] c1Chunk = new byte[32 * parameterSet.getDu()];
-            c1ChunkBuffer.get(c1Chunk);
-            uPrime[i] = codec.decompress(
-                    parameterSet.getDu(),
-                    codec.byteDecode(
-                            parameterSet.getDu(),
-                            c1Chunk.clone()
-                    )
-            );
+        // Lines 1, 3: u' <- Decompress_du(ByteDecode_du(c1)), c1 = c[0 : 32 du k]
+        MemorySegment uPrime = allocate(scratch, k);
+        for (int i = 0; i < k; i++) {
+            MemorySegment ui = element(uPrime, i);
+            codec.byteDecode(du, cipherText.asSlice(32L * du * i, 32L * du), ui);
+            codec.decompress(du, ui);
         }
 
-        // ALGO 4: Calculate vPrime
-        int[] vPrime = codec.decompress(
-                parameterSet.getDv(),
-                codec.byteDecode(
-                        parameterSet.getDv(),
-                        c2.clone()
-                )
-        );
+        // Lines 2, 4: v' <- Decompress_dv(ByteDecode_dv(c2)), c2 = c[32 du k : 32 (du k + dv)]
+        MemorySegment vPrime = allocate(scratch, 1);
+        codec.byteDecode(dv, cipherText.asSlice(32L * du * k, 32L * dv), vPrime);
+        codec.decompress(dv, vPrime);
 
-        // Wrap dkPKE in a buffer for chunking
-        ByteBuffer dkPKEChunkBuffer = ByteBuffer.wrap(dkPKE);
-        byte[] dkPKEChunk = new byte[384];
-
-        // ALGO 5: Calculate sHat
-        int[][] sHat = new int[parameterSet.getK()][];
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            dkPKEChunkBuffer.get(dkPKEChunk);
-            sHat[i] = codec.byteDecode(12, dkPKEChunk.clone());
+        // Line 5: sHat <- ByteDecode_12(dkPKE)
+        MemorySegment sHat = allocate(scratch, k);
+        for (int i = 0; i < k; i++) {
+            codec.byteDecode(12, dkPKE.asSlice(384L * i, 384), element(sHat, i));
         }
 
-        // ALGO 6: Calculate w
-        int[][] uPrimeNTT = new int[parameterSet.getK()][];
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            uPrimeNTT[i] = ntt.transform(uPrime[i]);
+        // Line 6: w <- v' - NTT^-1(sHat^T o NTT(u')), with NTT(u') computed in place
+        for (int i = 0; i < k; i++) {
+            ntt.transform(element(uPrime, i));
         }
-        int[] w = ntt.arraySubtract(vPrime, ntt.inverse(ntt.vectorTransposeMultiply(sHat, uPrimeNTT)));
+        MemorySegment w = allocate(scratch, 1);
+        ntt.dotProduct(sHat, uPrime, w);
+        ntt.inverse(w);
+        ntt.subtract(vPrime, w, w);
 
-        // ALGO 7&8: Compress, encode and return plaintext
-        return codec.byteEncode(1, codec.compress(1, w));
+        // Lines 7-8: m <- ByteEncode_1(Compress_1(w))
+        codec.compress(1, w);
+        codec.byteEncode(1, w, message);
     }
 }

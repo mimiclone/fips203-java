@@ -6,15 +6,14 @@ import com.mimiclone.fips203.decaps.Decapsulator;
 import com.mimiclone.fips203.decaps.mlkem.MLKEMDecapsulator;
 import com.mimiclone.fips203.key.SharedSecretKey;
 import com.mimiclone.fips203.key.provider.MLKEMPrivateKey;
+import com.mimiclone.fips203.key.provider.MLKEMSecretKey;
 import com.mimiclone.fips203.message.mlkem.MLKEMCipherText;
 
 import javax.crypto.DecapsulateException;
 import javax.crypto.KEMSpi;
 import javax.crypto.SecretKey;
-import javax.crypto.spec.SecretKeySpec;
 import java.security.ProviderException;
 
-import static com.mimiclone.CryptoUtils.zero;
 
 /**
  * JCA {@link KEMSpi.DecapsulatorSpi} for ML-KEM (FIPS 203 Algorithm 21, ML-KEM.Decaps).
@@ -68,21 +67,17 @@ public final class MLKEMDecapsulatorProvider implements KEMSpi.DecapsulatorSpi {
         }
 
         SharedSecretKey sharedSecretKey = null;
-        byte[] sharedSecret = null;
         try {
             sharedSecretKey = decapsulator.decapsulate(privateKey, MLKEMCipherText.create(encapsulation));
-            sharedSecret = sharedSecretKey.getBytes();
-            return new SecretKeySpec(sharedSecret, from, to - from, algorithm);
+            // The requested range of the shared secret, copied native to native into the returned key
+            return MLKEMSecretKey.create(algorithm, sharedSecretKey.asReadOnlySegment().asSlice(from, to - from));
         } catch (DecapsulationException e) {
             throw new DecapsulateException("ML-KEM decapsulation failed: " + e.getMessage());
         } catch (FIPS203Exception e) {
             // The private key was destroyed after the decapsulator was created
             throw new ProviderException("ML-KEM decapsulation failed: " + e.getMessage());
         } finally {
-            // ZERO: the shared secret copy and the library's shared secret key
-            if (sharedSecret != null) {
-                zero(sharedSecret);
-            }
+            // The library's shared secret key: the returned SecretKey holds its own copy of the range
             if (sharedSecretKey != null) {
                 sharedSecretKey.destroy();
             }

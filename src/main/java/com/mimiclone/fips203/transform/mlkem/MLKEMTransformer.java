@@ -8,6 +8,9 @@ import com.mimiclone.fips203.transform.Transformer;
 import com.mimiclone.fips203.transform.TransformerException;
 import lombok.RequiredArgsConstructor;
 
+import java.lang.foreign.MemorySegment;
+
+import static com.mimiclone.fips203.poly.Polynomials.*;
 
 @RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
 public class MLKEMTransformer implements Transformer {
@@ -112,50 +115,24 @@ public class MLKEMTransformer implements Transformer {
         }
     }
 
-    /** Checks that {@code poly} is a non-null polynomial of 256 coefficients (shape only; public). */
-    private static void checkPolynomial(int[] poly, String name) {
-        if (poly == null || poly.length != INPUT_OUTPUT_LENGTH) {
-            throw new TransformerException("%s must be an array of %d int values".formatted(name, INPUT_OUTPUT_LENGTH));
+    private static void checkPolynomial(MemorySegment polynomial, String name) {
+        if (!hasPolynomials(polynomial, 1)) {
+            throw new TransformerException("%s must be a polynomial of %d coefficients".formatted(name, INPUT_OUTPUT_LENGTH));
         }
     }
 
-    /** Checks that {@code vector} is a non-empty vector of {@code expectedLength} polynomials (or any length if -1). */
-    private static void checkVector(int[][] vector, int expectedLength, String name) {
-        if (vector == null || vector.length == 0 || (expectedLength >= 0 && vector.length != expectedLength)) {
-            throw new TransformerException("%s has the wrong number of polynomials".formatted(name));
-        }
-        for (int[] poly : vector) {
-            checkPolynomial(poly, name);
+    private void checkVector(MemorySegment vector, String name) {
+        if (!hasPolynomials(vector, parameterSet.getK())) {
+            throw new TransformerException("%s must be a vector of %d polynomials".formatted(name, parameterSet.getK()));
         }
     }
 
-    /** Checks that {@code matrix} is a non-empty rectangular matrix of polynomials and returns its column count. */
-    private static int checkMatrix(int[][][] matrix, String name) {
-        if (matrix == null || matrix.length == 0 || matrix[0] == null || matrix[0].length == 0) {
-            throw new TransformerException("%s must be a non-empty matrix of polynomials".formatted(name));
-        }
-        int cols = matrix[0].length;
-        for (int[][] row : matrix) {
-            checkVector(row, cols, name);
-        }
-        return cols;
-    }
-
-    private void validateInput(int[] input) {
-
+    /** Checks that every coefficient is in [0, q), branching only once, on the aggregate (see validateInput). */
+    private void checkRange(MemorySegment polynomial) {
         int q = parameterSet.getQ();
-
-        // Validate input is correct length (public)
-        if (input == null || input.length != INPUT_OUTPUT_LENGTH) {
-            throw new TransformerException("Input must be an array of %d int values".formatted(INPUT_OUTPUT_LENGTH));
-        }
-
-        // Validate every coefficient is in [0, q). Coefficients may be secret, so this accumulates a
-        // sign bit across the whole array (no short-circuit, no per-element branch) and branches only
-        // once, on the aggregate. The error message deliberately does not say which indexes failed.
-        // (The previous check allowed input[i] == q, an off-by-one.)
         int outOfRange = 0;
-        for (int value : input) {
+        for (int i = 0; i < INPUT_OUTPUT_LENGTH; i++) {
+            int value = polynomial.getAtIndex(COEFFICIENT, i);
             outOfRange |= value | (q - 1 - value);
         }
         if (outOfRange < 0) {
@@ -164,222 +141,137 @@ public class MLKEMTransformer implements Transformer {
     }
 
     @Override
-    public int[] transform(int[] input) throws TransformerException {
+    public void transform(MemorySegment polynomial) throws TransformerException {
+        checkPolynomial(polynomial, "Input");
+        checkRange(polynomial);
 
-        // Validate the input
-        validateInput(input);
-
-        // Make a copy of the input to operate on
-        // This variable is called f-hat in the FIPS203 spec, Algorithm 9, Line 1
-        int[] result = input.clone();
-
-        // NOTE: The FIPS203 spec has two outer loops that calculate {@code len} and {@code start} values that are used
-        // to modify the inner loop conditions.  It also defines a manually incremented {@code i} loop counter that
-        // is used as input to calculate the zeta values.  To improve performance and readability, we have
-        // pre-calculated these three values for each iteration of the outer loop and ordered them so we can use
-        // a single outer loop indexed on {@code i} from {@code 0} to {@code 126}.
         for (int i = 0; i < transformLenVals.length; i++) {
-
-            // Retrieve pre-calculated loop values
             int len = transformLenVals[i];
             int start = transformStartVals[i];
             int zeta = transformZetaVals[i];
-
-            // Core transform loop
             for (int j = start; j < start + len; j++) {
-                int t = reduce(zeta * result[j + len]);
-                result[j + len] = reduce(result[j] - t);
-                result[j] = reduce(result[j] + t);
+                int fj = polynomial.getAtIndex(COEFFICIENT, j);
+                int t = reduce(zeta * polynomial.getAtIndex(COEFFICIENT, j + len));
+                polynomial.setAtIndex(COEFFICIENT, j + len, reduce(fj - t));
+                polynomial.setAtIndex(COEFFICIENT, j, reduce(fj + t));
             }
         }
-
-        // Return the resulting transform
-        return result;
     }
 
     @Override
-    public int[] inverse(int[] input) throws TransformerException {
+    public void inverse(MemorySegment polynomial) throws TransformerException {
+        checkPolynomial(polynomial, "Input");
+        checkRange(polynomial);
 
-        // Validate the input
-        validateInput(input);
-
-        // Make a copy of the input to operate on
-        // This variable is called f-hat in the FIPS203 spec, Algorithm 9, Line 1
-        int[] result = input.clone();
-
-        // NOTE: The FIPS203 spec has two outer loops that calculate {@code len} and {@code start} values that are used
-        // to modify the inner loop conditions.  It also defines a manually decremented {@code i} loop counter that
-        // is used as input to calculate the zeta values.  To improve performance and readability, we have
-        // pre-calculated these three values for each iteration of the outer loop and ordered them so we can use
-        // a single outer loop indexed on {@code i} from {@code 0} to {@code 126}.
         for (int i = 0; i < inverseLenVals.length; i++) {
-
-            // Retrieve pre-calculated loop values
             int len = inverseLenVals[i];
             int start = inverseStartVals[i];
             int zeta = inverseZetaVals[i];
-
-            // Core inverse transform loop
             for (int j = start; j < start + len; j++) {
-                int t = result[j];
-                result[j] = reduce(t + result[j + len]);
-                result[j + len] = reduce(zeta * (result[j + len] - t));
+                int t = polynomial.getAtIndex(COEFFICIENT, j);
+                int u = polynomial.getAtIndex(COEFFICIENT, j + len);
+                polynomial.setAtIndex(COEFFICIENT, j, reduce(t + u));
+                polynomial.setAtIndex(COEFFICIENT, j + len, reduce(zeta * (u - t)));
             }
         }
 
-        // Multiply all entries
-        for (int i = 0; i < result.length; i++) {
-
-            // NOTE: The magic number 3303 is defined in the FIPS203 spec as 128^-1.
-            result[i] = reduce(result[i] * 3303);
-
+        // 3303 = 128^-1 mod q
+        for (int i = 0; i < INPUT_OUTPUT_LENGTH; i++) {
+            polynomial.setAtIndex(COEFFICIENT, i, reduce(polynomial.getAtIndex(COEFFICIENT, i) * 3303));
         }
-
-        // Return the resulting transform
-        return result;
-
     }
 
     @Override
-    public int[][] matrixMultiply(int[][][] a, int[][] b) throws TransformerException {
-        int aCols = checkMatrix(a, "Matrix");
-        checkVector(b, aCols, "Vector");
-        int aRows = a.length;
-
-        int[][] product = new int[aRows][256];
-
-        for (int i = 0; i < aRows; i++) {
-            for (int j = 0; j < aCols; j++) {
-                int[] nttProduct = multiplyNTTs(a[i][j], b[j]);
-                for (int k = 0; k < 256; k++) {
-                    product[i][k] = reduce(product[i][k] + nttProduct[k]);
-                }
-            }
-        }
-
-        return product;
+    public void multiplyNTTs(MemorySegment fHat, MemorySegment gHat, MemorySegment out) throws TransformerException {
+        checkPolynomial(fHat, "Left operand");
+        checkPolynomial(gHat, "Right operand");
+        checkPolynomial(out, "Output");
+        multiplyNTTs(fHat, gHat, out, false);
     }
 
     @Override
-    public int[][] matrixAdd(int[][] a, int[][] b) throws TransformerException {
-
-        checkVector(a, -1, "Left operand");
-        checkVector(b, a.length, "Right operand");
-
-        int rows = a.length;
-        int cols = a[0].length;
-
-        int[][] sum = new int[rows][];
-
-        for (int i = 0; i < rows; i++) {
-            sum[i] = new int[cols];
-            for (int j = 0; j < cols; j++) {
-                sum[i][j] = reduce(a[i][j] + b[i][j]);
-            }
-        }
-
-        return sum;
-
+    public void multiplyAddNTTs(MemorySegment fHat, MemorySegment gHat, MemorySegment accumulator)
+            throws TransformerException {
+        checkPolynomial(fHat, "Left operand");
+        checkPolynomial(gHat, "Right operand");
+        checkPolynomial(accumulator, "Accumulator");
+        multiplyNTTs(fHat, gHat, accumulator, true);
     }
 
-    @Override
-    public int[][][] matrixTranspose(int[][][] a) throws TransformerException {
-
-        checkMatrix(a, "Matrix");
-
-        int rows = a.length;
-        int cols = a[0].length;
-
-        int[][][] transpose = new int[cols][rows][];
-
-        for (int i = 0; i < rows; i++) {
-            for (int j = 0; j < cols; j++) {
-                transpose[j][i] = a[i][j].clone();
-            }
-        }
-
-        return transpose;
-    }
-
-    @Override
-    public int[] multiplyNTTs(int[] fHat, int[] gHat) throws TransformerException {
-
-        // Validate input lengths (public). These were `assert` statements, which are disabled by default.
-        if (fHat == null || fHat.length != INPUT_OUTPUT_LENGTH || gHat == null || gHat.length != INPUT_OUTPUT_LENGTH) {
-            throw new TransformerException("NTT operands must be arrays of %d int values".formatted(INPUT_OUTPUT_LENGTH));
-        }
-
-        int[] hHat = new int[256];
-
+    /**
+     * Algorithm 11 with Algorithm 12 (BaseCaseMultiply) inlined into local variables. Each pair of output coefficients
+     * depends only on the same pair of input coefficients, which are read before either output is written, so
+     * {@code out} may alias an input when not accumulating.
+     */
+    private void multiplyNTTs(MemorySegment fHat, MemorySegment gHat, MemorySegment out, boolean accumulate) {
         for (int i = 0; i < 128; i++) {
-            int[] c = baseCaseMultiply(
-                    fHat[2*i],
-                    fHat[2*i+1],
-                    gHat[2*i],
-                    gHat[2*i+1],
-                    nttGammaVals[i]
-            );
-            hHat[2*i] = c[0];
-            hHat[2*i+1] = c[1];
+            int a0 = fHat.getAtIndex(COEFFICIENT, 2 * i);
+            int a1 = fHat.getAtIndex(COEFFICIENT, 2 * i + 1);
+            int b0 = gHat.getAtIndex(COEFFICIENT, 2 * i);
+            int b1 = gHat.getAtIndex(COEFFICIENT, 2 * i + 1);
+            int gamma = nttGammaVals[i];
+
+            int c0 = reduce(reduce(a0 * b0) + reduce(reduce(a1 * b1) * gamma));
+            int c1 = reduce(reduce(a0 * b1) + reduce(a1 * b0));
+
+            if (accumulate) {
+                c0 = reduce(out.getAtIndex(COEFFICIENT, 2 * i) + c0);
+                c1 = reduce(out.getAtIndex(COEFFICIENT, 2 * i + 1) + c1);
+            }
+            out.setAtIndex(COEFFICIENT, 2 * i, c0);
+            out.setAtIndex(COEFFICIENT, 2 * i + 1, c1);
         }
-
-        // Return the result
-        return hHat;
-
     }
 
     @Override
-    public int[] baseCaseMultiply(int a0, int a1, int b0, int b1, int gamma) throws TransformerException {
-
-        // Calculate c0
-        int a0b0 = reduce(a0 * b0);
-        int a1b1 = reduce(a1 * b1);
-        int a1b1gamma = reduce(a1b1 * gamma);
-        int c0 = reduce(a0b0 + a1b1gamma);
-
-        // Calculate c1
-        int a0b1 = reduce(a0 * b1);
-        int a1b0 = reduce(a1 * b0);
-        int c1 = reduce(a0b1 + a1b0);
-
-        // Return compound result
-        return new int[]{c0, c1};
-
+    public void add(MemorySegment a, MemorySegment b, MemorySegment out) throws TransformerException {
+        checkPolynomial(a, "Left operand");
+        checkPolynomial(b, "Right operand");
+        checkPolynomial(out, "Output");
+        for (int i = 0; i < INPUT_OUTPUT_LENGTH; i++) {
+            out.setAtIndex(COEFFICIENT, i, reduce(a.getAtIndex(COEFFICIENT, i) + b.getAtIndex(COEFFICIENT, i)));
+        }
     }
 
     @Override
-    public int[] vectorTransposeMultiply(int[][] a, int[][] b) throws TransformerException {
-        checkVector(a, -1, "Left operand");
-        checkVector(b, a.length, "Right operand");
-        int[] product = new int[parameterSet.getN()];
-        for (var i = 0; i < a.length; i++) {
-            var nttProduct = multiplyNTTs(a[i], b[i]);
-            for (var j = 0; j < parameterSet.getN(); j++) {
-                product[j] = reduce(product[j] + nttProduct[j]);
+    public void subtract(MemorySegment a, MemorySegment b, MemorySegment out) throws TransformerException {
+        checkPolynomial(a, "Left operand");
+        checkPolynomial(b, "Right operand");
+        checkPolynomial(out, "Output");
+        for (int i = 0; i < INPUT_OUTPUT_LENGTH; i++) {
+            out.setAtIndex(COEFFICIENT, i, reduce(a.getAtIndex(COEFFICIENT, i) - b.getAtIndex(COEFFICIENT, i)));
+        }
+    }
+
+    @Override
+    public void matrixVectorMultiply(MemorySegment matrix, MemorySegment vector, boolean transpose, MemorySegment out)
+            throws TransformerException {
+        int k = parameterSet.getK();
+        if (!hasPolynomials(matrix, k * k)) {
+            throw new TransformerException("Matrix must be %d x %d polynomials".formatted(k, k));
+        }
+        checkVector(vector, "Vector");
+        checkVector(out, "Output");
+
+        out.fill((byte) 0);
+        for (int i = 0; i < k; i++) {
+            MemorySegment row = element(out, i);
+            for (int j = 0; j < k; j++) {
+                MemorySegment a = element(matrix, transpose ? j * k + i : i * k + j);
+                multiplyNTTs(a, element(vector, j), row, true);
             }
         }
-        return product;
     }
 
     @Override
-    public int[] arrayAdd(int[] a, int[] b) throws TransformerException {
-        checkPolynomial(a, "Left operand");
-        checkPolynomial(b, "Right operand");
-        int[] sum = new int[a.length];
-        for (int i = 0; i < a.length; i++) {
-            sum[i] = reduce(a[i] + b[i]);
-        }
-        return sum;
-    }
+    public void dotProduct(MemorySegment a, MemorySegment b, MemorySegment out) throws TransformerException {
+        checkVector(a, "Left operand");
+        checkVector(b, "Right operand");
+        checkPolynomial(out, "Output");
 
-    @Override
-    public int[] arraySubtract(int[] a, int[] b) throws TransformerException {
-        checkPolynomial(a, "Left operand");
-        checkPolynomial(b, "Right operand");
-        int[] difference = new int[a.length];
-        for (int i = 0; i < a.length; i++) {
-            difference[i] = reduce(a[i] - b[i]);
+        out.fill((byte) 0);
+        for (int j = 0; j < parameterSet.getK(); j++) {
+            multiplyNTTs(element(a, j), element(b, j), out, true);
         }
-        return difference;
     }
 }

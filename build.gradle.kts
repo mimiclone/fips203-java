@@ -29,14 +29,16 @@ if (internalUrl.orNull?.startsWith("artifactregistry://") == true) {
     apply(plugin = "com.google.cloud.artifactregistry.gradle-plugin")
 }
 
-val semver = "1.1.0"
+val semver = "2.0.0"
 
 group = "com.mimiclone"
 version = "$semver-SNAPSHOT"
 
-// Compile against the Java 21 API using whichever JDK (21 or newer) runs the build.
+// Compile against the Java 25 API using whichever JDK (25 or newer) runs the build.
+// Java 25 is the minimum because the library uses the Foreign Function & Memory API (java.lang.foreign)
+// to keep secret values in native memory that is wiped before it is freed.
 // No vendor-pinned toolchain: any distribution (Temurin, Corretto, Zulu, Homebrew, ...) works.
-val javaRelease = 21
+val javaRelease = 25
 
 java {
     withJavadocJar()

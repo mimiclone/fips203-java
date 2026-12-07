@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.foreign.MemorySegment;
 import java.util.HexFormat;
 import java.util.Objects;
 
@@ -60,7 +61,7 @@ public class MLKEMKeyGeneratorTests {
         byte[] expectedDK = HexFormat.of().parseHex((String) testCase.getValues().get("dk"));
 
         // Generate the internal KeyPair
-        KeyPair keyPair = mlKemKeyGen.generateKeyPair(inputD, inputZ);
+        KeyPair keyPair = mlKemKeyGen.generateKeyPair(MemorySegment.ofArray(inputD), MemorySegment.ofArray(inputZ));
 
         // Extract the encaps key
         byte[] ek = keyPair.getEncapsulationKey().getBytes();

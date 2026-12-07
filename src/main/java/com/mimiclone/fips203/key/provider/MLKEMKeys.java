@@ -11,15 +11,12 @@ import com.mimiclone.fips203.key.gen.KeyPairGenerationException;
 import com.mimiclone.fips203.key.gen.mlkem.MLKEMKeyPairGenerator;
 import com.mimiclone.fips203.validate.InputValidationException;
 import com.mimiclone.fips203.validate.mlkem.MLKEMInputValidator;
+import com.mimiclone.secure.SecretSegment;
+import com.mimiclone.secure.Wipe;
 
-import java.security.InvalidKeyException;
-import java.security.Key;
-import java.security.KeyPair;
-import java.security.PrivateKey;
-import java.security.PublicKey;
-import java.util.Arrays;
+import java.lang.foreign.MemorySegment;
+import java.security.*;
 
-import static com.mimiclone.CryptoUtils.zero;
 
 /**
  * The one place where {@link MLKEMPublicKey} and {@link MLKEMPrivateKey} instances are built. Every key is
@@ -54,7 +51,7 @@ public final class MLKEMKeys {
             throw new InvalidKeyException("Encapsulation Key must not be null");
         }
         try {
-            MLKEMInputValidator.create(parameterSet).checkEncapsulationKey(encapsulationKey);
+            MLKEMInputValidator.create(parameterSet).checkEncapsulationKey(MemorySegment.ofArray(encapsulationKey));
         } catch (InputValidationException e) {
             throw new InvalidKeyException(e.getMessage());
         }
@@ -68,28 +65,40 @@ public final class MLKEMKeys {
      * @param seed the seed d || z (copied, not modified)
      */
     public static KeyPair keyPairFromSeed(ParameterSet parameterSet, byte[] seed) throws InvalidKeyException {
+        if (seed == null) {
+            throw new InvalidKeyException("Seed must be %d bytes".formatted(KeyEncoder.SEED_LENGTH));
+        }
+        return keyPairFromSeed(parameterSet, MemorySegment.ofArray(seed));
+    }
+
+    /**
+     * Derives a key pair from a 64-byte seed d || z with ML-KEM.KeyGen_internal (FIPS 203 Algorithm 16). The
+     * private key keeps a copy of the seed. Both the seed copy and the expanded key are held in native memory owned
+     * by the private key; no heap copy of either is made.
+     *
+     * @param seed the seed d || z (copied, not modified)
+     */
+    public static KeyPair keyPairFromSeed(ParameterSet parameterSet, MemorySegment seed) throws InvalidKeyException {
         requireParameterSet(parameterSet);
-        if (seed == null || seed.length != KeyEncoder.SEED_LENGTH) {
+        if (seed == null || seed.byteSize() != KeyEncoder.SEED_LENGTH) {
             throw new InvalidKeyException("Seed must be %d bytes".formatted(KeyEncoder.SEED_LENGTH));
         }
 
-        byte[] d = Arrays.copyOfRange(seed, 0, 32);
-        byte[] z = Arrays.copyOfRange(seed, 32, 64);
         com.mimiclone.fips203.key.KeyPair expanded = null;
         try {
-            expanded = MLKEMKeyPairGenerator.create(parameterSet).generateKeyPair(d, z);
+            expanded = MLKEMKeyPairGenerator.create(parameterSet).generateKeyPair(seed.asSlice(0, 32), seed.asSlice(32, 32));
             MLKEMPublicKey publicKey = new MLKEMPublicKey(parameterSet, expanded.getEncapsulationKey().getBytes());
-            MLKEMPrivateKey privateKey = new MLKEMPrivateKey(parameterSet, expanded.getDecapsulationKey().getBytes(), seed.clone());
+            MLKEMPrivateKey privateKey = new MLKEMPrivateKey(
+                    parameterSet,
+                    SecretSegment.copyOf(expanded.getDecapsulationKey().asReadOnlySegment()),  // native to native
+                    SecretSegment.copyOf(seed));
             return new KeyPair(publicKey, privateKey);
         } catch (KeyPairGenerationException e) {
             throw new InvalidKeyException(e.getMessage());
         } finally {
-            // ZERO: local seed halves and the intermediate library keys
-            zero(d);
-            zero(z);
+            // The intermediate library keys: the private key holds its own copies
             if (expanded != null) {
-                expanded.getEncapsulationKey().destroy();
-                expanded.getDecapsulationKey().destroy();
+                expanded.close();
             }
         }
     }
@@ -107,7 +116,7 @@ public final class MLKEMKeys {
      * Builds a private key from an expanded decapsulation key, after the Section 7.3 checks. The key holds no
      * seed, so it encodes in the {@code expandedKey} form.
      *
-     * @param expandedKey the decapsulation key dk (copied)
+     * @param expandedKey the decapsulation key dk (copied into native memory owned by the key)
      */
     public static MLKEMPrivateKey privateKeyFromExpanded(ParameterSet parameterSet, byte[] expandedKey) throws InvalidKeyException {
         requireParameterSet(parameterSet);
@@ -115,11 +124,11 @@ public final class MLKEMKeys {
             throw new InvalidKeyException("Decapsulation Key must not be null");
         }
         try {
-            MLKEMInputValidator.create(parameterSet).checkDecapsulationKey(expandedKey);
+            MLKEMInputValidator.create(parameterSet).checkDecapsulationKey(MemorySegment.ofArray(expandedKey));
         } catch (InputValidationException e) {
             throw new InvalidKeyException(e.getMessage());
         }
-        return new MLKEMPrivateKey(parameterSet, expandedKey.clone(), null);
+        return new MLKEMPrivateKey(parameterSet, SecretSegment.copyOf(expandedKey), null);
     }
 
     /**
@@ -128,18 +137,14 @@ public final class MLKEMKeys {
      */
     public static MLKEMPrivateKey privateKeyFromBoth(ParameterSet parameterSet, byte[] seed, byte[] expandedKey) throws InvalidKeyException {
         MLKEMPrivateKey fromSeed = privateKeyFromSeed(parameterSet, seed);
-        byte[] derived = fromSeed.getBytes();
-        try {
-            // Lengths are public; only the contents are compared in constant time
-            if (expandedKey == null || expandedKey.length != derived.length
-                    || !ConstantTime.areEqual(derived, expandedKey)) {
-                fromSeed.destroy();
-                throw new InvalidKeyException("Seed and expanded key are inconsistent");
-            }
-            return fromSeed;
-        } finally {
-            zero(derived);
+        MemorySegment derived = fromSeed.asReadOnlySegment();
+        // Lengths are public; only the contents are compared in constant time
+        if (expandedKey == null || expandedKey.length != derived.byteSize()
+                || !ConstantTime.areEqual(derived, MemorySegment.ofArray(expandedKey))) {
+            fromSeed.destroy();
+            throw new InvalidKeyException("Seed and expanded key are inconsistent");
         }
+        return fromSeed;
     }
 
     // ---- Construction from standard encodings ---------------------------------------------------------
@@ -171,12 +176,8 @@ public final class MLKEMKeys {
             };
         } finally {
             // ZERO: the decoded copies (the key holds its own)
-            if (decoded.seed() != null) {
-                zero(decoded.seed());
-            }
-            if (decoded.expandedKey() != null) {
-                zero(decoded.expandedKey());
-            }
+            Wipe.wipe(decoded.seed());
+            Wipe.wipe(decoded.expandedKey());
         }
     }
 
@@ -224,7 +225,7 @@ public final class MLKEMKeys {
         try {
             return decodePrivateKey(encoded);
         } finally {
-            zero(encoded);
+            Wipe.wipe(encoded);
         }
     }
 

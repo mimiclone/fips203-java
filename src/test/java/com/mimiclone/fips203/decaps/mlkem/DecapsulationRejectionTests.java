@@ -11,6 +11,7 @@ import com.mimiclone.fips203.message.mlkem.MLKEMCipherText;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -38,9 +39,9 @@ public class DecapsulationRejectionTests {
     public void everyTamperedPositionReturnsImplicitRejectionKey(ParameterSet params) {
 
         byte[] z = seeded(2);
-        KeyPair keyPair = MLKEMKeyPairGenerator.create(params).generateKeyPair(seeded(1), z);
+        KeyPair keyPair = MLKEMKeyPairGenerator.create(params).generateKeyPair(MemorySegment.ofArray(seeded(1)), MemorySegment.ofArray(z));
         Encapsulation encapsulation = MLKEMEncapsulator.create(params)
-                .encapsulate(keyPair.getEncapsulationKey(), seeded(3));
+                .encapsulate(keyPair.getEncapsulationKey(), MemorySegment.ofArray(seeded(3)));
 
         byte[] c = encapsulation.getCipherText().getBytes();
         byte[] k = encapsulation.getSharedSecretKey().getBytes();
@@ -58,7 +59,9 @@ public class DecapsulationRejectionTests {
             byte[] jInput = new byte[z.length + tampered.length];
             System.arraycopy(z, 0, jInput, 0, z.length);
             System.arraycopy(tampered, 0, jInput, z.length, tampered.length);
-            byte[] expectedKBar = hash.jHash(jInput);
+            MemorySegment expectedKBarSegment = MemorySegment.ofArray(new byte[32]);
+            hash.jHash(expectedKBarSegment, MemorySegment.ofArray(jInput));
+            byte[] expectedKBar = expectedKBarSegment.toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
 
             byte[] actual = decapsulator.decapsulate(keyPair.getDecapsulationKey(), MLKEMCipherText.create(tampered)).getBytes();
 

@@ -15,14 +15,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.*;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -84,20 +81,49 @@ public class ConcurrencyTests {
         Hash hash = MLKEMHash.create(params);
 
         byte[] input        = seeded(1, 32);
-        byte[] expectedPrf1 = hash.prfEta1(input, (byte) 3);
-        byte[] expectedPrf2 = hash.prfEta2(input, (byte) 4);
-        byte[] expectedJ    = hash.jHash(seeded(2, 1600));
-        byte[] expectedG    = hash.gHash(input);
-        byte[] expectedH    = hash.hHash(input);
+        byte[] jInput       = seeded(2, 1600);
+        byte[] expectedPrf1 = prf(hash, true, params, input, (byte) 3);
+        byte[] expectedPrf2 = prf(hash, false, params, input, (byte) 4);
+        byte[] expectedJ    = j(hash, jInput);
+        byte[] expectedG    = g(hash, input);
+        byte[] expectedH    = h(hash, input);
 
         runConcurrently(() -> {
-            assertArrayEquals(expectedPrf1, hash.prfEta1(input, (byte) 3), "PRF(eta1) diverged");
-            assertArrayEquals(expectedPrf2, hash.prfEta2(input, (byte) 4), "PRF(eta2) diverged");
-            assertArrayEquals(expectedJ, hash.jHash(seeded(2, 1600)), "J diverged");
-            assertArrayEquals(expectedG, hash.gHash(input), "G diverged");
-            assertArrayEquals(expectedH, hash.hHash(input), "H diverged");
+            assertArrayEquals(expectedPrf1, prf(hash, true, params, input, (byte) 3), "PRF(eta1) diverged");
+            assertArrayEquals(expectedPrf2, prf(hash, false, params, input, (byte) 4), "PRF(eta2) diverged");
+            assertArrayEquals(expectedJ, j(hash, jInput), "J diverged");
+            assertArrayEquals(expectedG, g(hash, input), "G diverged");
+            assertArrayEquals(expectedH, h(hash, input), "H diverged");
             return null;
         });
+    }
+
+    private static byte[] prf(Hash hash, boolean eta1, ParameterSet params, byte[] s, byte b) {
+        byte[] out = new byte[64 * (eta1 ? params.getEta1() : params.getEta2())];
+        if (eta1) {
+            hash.prfEta1(MemorySegment.ofArray(s), b, MemorySegment.ofArray(out));
+        } else {
+            hash.prfEta2(MemorySegment.ofArray(s), b, MemorySegment.ofArray(out));
+        }
+        return out;
+    }
+
+    private static byte[] j(Hash hash, byte[] input) {
+        byte[] out = new byte[32];
+        hash.jHash(MemorySegment.ofArray(out), MemorySegment.ofArray(input));
+        return out;
+    }
+
+    private static byte[] g(Hash hash, byte[] input) {
+        byte[] out = new byte[64];
+        hash.gHash(MemorySegment.ofArray(out), MemorySegment.ofArray(input));
+        return out;
+    }
+
+    private static byte[] h(Hash hash, byte[] input) {
+        byte[] out = new byte[32];
+        hash.hHash(MemorySegment.ofArray(input), MemorySegment.ofArray(out));
+        return out;
     }
 
     @ParameterizedTest
@@ -113,10 +139,10 @@ public class ConcurrencyTests {
         byte[] m = seeded(12, 32);
 
         // Single-threaded baseline
-        KeyPair baseline = generator.generateKeyPair(d, z);
+        KeyPair baseline = generator.generateKeyPair(MemorySegment.ofArray(d), MemorySegment.ofArray(z));
         byte[] expectedEk = baseline.getEncapsulationKey().getBytes();
         byte[] expectedDk = baseline.getDecapsulationKey().getBytes();
-        Encapsulation baselineEncaps = encapsulator.encapsulate(baseline.getEncapsulationKey(), m);
+        Encapsulation baselineEncaps = encapsulator.encapsulate(baseline.getEncapsulationKey(), MemorySegment.ofArray(m));
         byte[] expectedCiphertext = baselineEncaps.getCipherText().getBytes();
         byte[] expectedSecret = baselineEncaps.getSharedSecretKey().getBytes();
 
@@ -129,11 +155,11 @@ public class ConcurrencyTests {
         ).getBytes();
 
         runConcurrently(() -> {
-            KeyPair keyPair = generator.generateKeyPair(d, z);
+            KeyPair keyPair = generator.generateKeyPair(MemorySegment.ofArray(d), MemorySegment.ofArray(z));
             assertArrayEquals(expectedEk, keyPair.getEncapsulationKey().getBytes(), "KeyGen ek diverged");
             assertArrayEquals(expectedDk, keyPair.getDecapsulationKey().getBytes(), "KeyGen dk diverged");
 
-            Encapsulation encapsulation = encapsulator.encapsulate(keyPair.getEncapsulationKey(), m);
+            Encapsulation encapsulation = encapsulator.encapsulate(keyPair.getEncapsulationKey(), MemorySegment.ofArray(m));
             assertArrayEquals(expectedCiphertext, encapsulation.getCipherText().getBytes(), "Encaps c diverged");
             assertArrayEquals(expectedSecret, encapsulation.getSharedSecretKey().getBytes(), "Encaps K diverged");
 

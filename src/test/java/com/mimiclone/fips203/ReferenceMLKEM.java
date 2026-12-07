@@ -1,12 +1,16 @@
 package com.mimiclone.fips203;
 
+import com.mimiclone.fips203.sponge.Sponge;
+import com.mimiclone.fips203.sponge.keccak.KeccakFunction;
+import com.mimiclone.fips203.sponge.keccak.KeccakSponge;
+
 /**
  * A deliberately naive, line-by-line implementation of the FIPS 203 arithmetic primitives, for tests only.
  * <p>
  * Everything here follows the text of the standard as literally as possible: explicit bit arrays,
  * exact rational rounding, {@link Math#floorMod} and zetas computed from 17^BitRev7(i). It is not
  * constant time and not fast, and does not need to be. Its only job is to be obviously correct, so
- * the optimised constant-time production code can be compared against it.
+ * the optimized constant-time production code can be compared against it.
  */
 public final class ReferenceMLKEM {
 
@@ -101,6 +105,35 @@ public final class ReferenceMLKEM {
         return f;
     }
 
+    // ---- Algorithm 7: SampleNTT -------------------------------------------------------------------------
+
+    /**
+     * Algorithm 7, line by line, squeezing three bytes at a time as the standard does. SHAKE128 comes from the
+     * library's sponge, which has its own NIST vector tests.
+     */
+    public static int[] sampleNTT(byte[] rho, int j, int i) {
+        int[] a = new int[N];
+        try (Sponge xof = KeccakSponge.create(KeccakFunction.SHAKE128)) {
+            xof.absorb(rho);
+            xof.absorb(new byte[] {(byte) j, (byte) i});
+            int k = 0;
+            byte[] c = new byte[3];
+            while (k < N) {
+                xof.squeeze(c);
+                int c0 = c[0] & 0xFF, c1 = c[1] & 0xFF, c2 = c[2] & 0xFF;
+                int d1 = c0 + 256 * (c1 % 16);
+                int d2 = c1 / 16 + 16 * c2;
+                if (d1 < Q) {
+                    a[k++] = d1;
+                }
+                if (d2 < Q && k < N) {
+                    a[k++] = d2;
+                }
+            }
+        }
+        return a;
+    }
+
     // ---- Algorithm 8: SamplePolyCBD -------------------------------------------------------------------
 
     public static int[] samplePolyCBD(int eta, byte[] bytes) {
@@ -157,7 +190,7 @@ public final class ReferenceMLKEM {
         return f;
     }
 
-    public static int[] multiplyNtts(int[] f, int[] g) {
+    public static int[] multiplyNTTs(int[] f, int[] g) {
         int[] h = new int[N];
         for (int i = 0; i < 128; i++) {
             long gamma = powMod(ZETA, 2 * bitRev7(i) + 1);
