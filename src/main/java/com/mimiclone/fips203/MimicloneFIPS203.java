@@ -21,13 +21,16 @@ import com.mimiclone.fips203.message.CipherText;
 import com.mimiclone.fips203.validate.InputValidationException;
 import com.mimiclone.fips203.validate.InputValidator;
 import com.mimiclone.fips203.validate.mlkem.MLKEMInputValidator;
+import com.mimiclone.secure.SecureArena;
+import com.mimiclone.secure.Wipe;
 
+import java.lang.foreign.MemorySegment;
 import java.security.DrbgParameters;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.SecureRandomParameters;
 
-import static com.mimiclone.CryptoUtils.zero;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 
 public class MimicloneFIPS203 implements FIPS203 {
 
@@ -113,33 +116,64 @@ public class MimicloneFIPS203 implements FIPS203 {
      */
     @Override
     public KeyPair generateKeyPair() throws KeyPairGenerationException {
+        return generateKeyPairInto(null);
+    }
 
-        // FIPS203:Algorithm19:Line1
-        // Generate 'd', a value of 32 random bytes
-        byte[] d = new byte[32];
-        secureRandom.nextBytes(d);
+    @Override
+    public KeyPair generateKeyPair(SecureArena arena) throws KeyPairGenerationException {
+        if (arena == null) {
+            throw new KeyPairGenerationException("Arena must not be null");
+        }
+        return generateKeyPairInto(arena);
+    }
 
-        // FIPS203:Algorithm19:Line2
-        // Generate 'z', a value of 32 random bytes
-        byte[] z = new byte[32];
-        secureRandom.nextBytes(z);
+    /**
+     * Derives a key pair from a stored 64-byte seed d || z (FIPS 203 Section 7.1 and Algorithm 16).
+     *
+     * @throws KeyPairGenerationException if {@code seed} is null or not 64 bytes
+     */
+    @Override
+    public KeyPair generateKeyPair(MemorySegment seed) throws KeyPairGenerationException {
+        if (seed == null || seed.byteSize() != 64) {
+            throw new KeyPairGenerationException("Seed must be 64 bytes (d || z)");
+        }
+        return keyPairGenerator.generateKeyPair(seed.asSlice(0, 32), seed.asSlice(32, 32), null);
+    }
 
-        // FIPS203:Algorithm19:Line3
-        // The spec requires a null check here for d and z, but it isn't possible
-        // for them to be null.  Checking would raise a compiler error
+    /** Algorithm 19 with the decapsulation key placed in {@code keyArena}, or in its own memory if null. */
+    private KeyPair generateKeyPairInto(SecureArena keyArena) throws KeyPairGenerationException {
 
-        // Invoke Key Generation
-        KeyPair keyPair = keyPairGenerator.generateKeyPair(d, z);
+        // FIPS203:Algorithm19:Lines1-2
+        // Generate 'd' and 'z', 32 random bytes each. SecureRandom can only fill a heap array, so the bytes are copied
+        // into wiped native memory straight away and the array is wiped.
+        try (SecureArena arena = SecureArena.ofConfined()) {
+            MemorySegment seeds = randomSegment(arena, 64);
 
-        // ZERO: d
-        zero(d);
+            // FIPS203:Algorithm19:Line3
+            // The spec requires a null check here for d and z, but it isn't possible
+            // for them to be null.
 
-        // ZERO: z
-        zero(z);
+            // Invoke Key Generation
+            KeyPair keyPair = keyPairGenerator.generateKeyPair(seeds.asSlice(0, 32), seeds.asSlice(32, 32), keyArena);
 
-        // Return wrapped KeyPair
-        return keyPair;
+            // Return wrapped KeyPair
+            return keyPair;
+        }
 
+    }
+
+    /**
+     * {@code length} bytes from the DRBG, in a segment from {@code arena}. The heap array that {@link SecureRandom}
+     * needs is wiped as soon as it has been copied.
+     */
+    private MemorySegment randomSegment(SecureArena arena, int length) {
+        byte[] random = new byte[length];
+        try {
+            secureRandom.nextBytes(random);
+            return arena.allocateFrom(JAVA_BYTE, random);
+        } finally {
+            Wipe.wipe(random);
+        }
     }
 
     /**
@@ -202,6 +236,19 @@ public class MimicloneFIPS203 implements FIPS203 {
      */
     @Override
     public Encapsulation encapsulate(EncapsulationKey key) throws EncapsulationException {
+        return encapsulateInto(key, null);
+    }
+
+    @Override
+    public Encapsulation encapsulate(EncapsulationKey key, SecureArena arena) throws EncapsulationException {
+        if (arena == null) {
+            throw new EncapsulationException("Arena must not be null");
+        }
+        return encapsulateInto(key, arena);
+    }
+
+    /** Algorithm 20 with the shared secret key placed in {@code keyArena}, or in its own memory if null. */
+    private Encapsulation encapsulateInto(EncapsulationKey key, SecureArena keyArena) throws EncapsulationException {
 
         // CHECK -> Encapsulation Key present
         if (key == null) {
@@ -210,23 +257,18 @@ public class MimicloneFIPS203 implements FIPS203 {
 
         // CHECK -> FIPS 203 Section 7.2: Encapsulation Key type check and modulus check
         try {
-            inputValidator.checkEncapsulationKey(key.getBytes());
+            inputValidator.checkEncapsulationKey(MemorySegment.ofArray(key.getBytes()));
         } catch (InputValidationException e) {
             throw new EncapsulationException(e.getMessage());
         }
 
-        // Generate 32 bytes of securely random entropy
-        byte[] m = new byte[32];
-        secureRandom.nextBytes(m);
+        // Generate 32 bytes of securely random entropy (m), held in wiped native memory
+        try (SecureArena arena = SecureArena.ofConfined()) {
 
-        // The spec requires a null check here for m, but Java is designed such that this isn't possible.
+            // The spec requires a null check here for m, but Java is designed such that this isn't possible.
 
-        try {
             // Perform the encapsulation
-            return encapsulator.encapsulate(key, m); // LAST USE: m
-        } finally {
-            // ZERO: m
-            zero(m);
+            return encapsulator.encapsulate(key, randomSegment(arena, 32), keyArena);
         }
 
     }
@@ -248,6 +290,21 @@ public class MimicloneFIPS203 implements FIPS203 {
      */
     @Override
     public SharedSecretKey decapsulate(DecapsulationKey key, CipherText cipherText) throws DecapsulationException {
+        return decapsulateInto(key, cipherText, null);
+    }
+
+    @Override
+    public SharedSecretKey decapsulate(DecapsulationKey key, CipherText cipherText, SecureArena arena)
+            throws DecapsulationException {
+        if (arena == null) {
+            throw new DecapsulationException("Arena must not be null");
+        }
+        return decapsulateInto(key, cipherText, arena);
+    }
+
+    /** Algorithm 21 with the shared secret key placed in {@code keyArena}, or in its own memory if null. */
+    private SharedSecretKey decapsulateInto(DecapsulationKey key, CipherText cipherText, SecureArena keyArena)
+            throws DecapsulationException {
 
         // CHECK -> Inputs present
         if (key == null) {
@@ -259,24 +316,24 @@ public class MimicloneFIPS203 implements FIPS203 {
 
         // CHECK -> FIPS 203 Section 7.3 step 1: CipherText type check
         try {
-            inputValidator.checkCipherText(cipherText.getBytes());
+            inputValidator.checkCipherText(MemorySegment.ofArray(cipherText.getBytes()));
         } catch (InputValidationException e) {
             throw new DecapsulationException(e.getMessage());
         }
 
-        // CHECK -> FIPS 203 Section 7.3 steps 2 and 3: Decapsulation Key type check and hash check
-        byte[] dk = key.getBytes();
-        try {
+        // CHECK -> FIPS 203 Section 7.3 steps 2 and 3: Decapsulation Key type check and hash check,
+        // on a copy of dk in wiped native memory
+        try (SecureArena arena = SecureArena.ofConfined()) {
+            MemorySegment dk = arena.allocate(key.length());
+            key.copyTo(dk);
             inputValidator.checkDecapsulationKey(dk);
-        } catch (InputValidationException e) {
+        } catch (InputValidationException | FIPS203Exception e) {
+            // FIPS203Exception: the key has been destroyed
             throw new DecapsulationException(e.getMessage());
-        } finally {
-            // ZERO: local copy of the decapsulation key
-            zero(dk);
         }
 
         // DECAPSULATE -> CipherText with Decapsulation Key
-        return decapsulator.decapsulate(key, cipherText);
+        return decapsulator.decapsulate(key, cipherText, keyArena);
 
     }
 }

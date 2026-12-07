@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.foreign.MemorySegment;
 import java.util.HexFormat;
 import java.util.Objects;
 
@@ -62,7 +63,7 @@ public class MLKEMEncapsulatorTests {
         byte[] expectedK = HexFormat.of().parseHex((String) testCase.getValues().get("k"));
 
         // Generate the encapsulation
-        Encapsulation encapsulation = mlKemEncapsulator.encapsulate(MLKEMEncapsulationKey.create(inputEK), inputM);
+        Encapsulation encapsulation = mlKemEncapsulator.encapsulate(MLKEMEncapsulationKey.create(inputEK), MemorySegment.ofArray(inputM));
 
         assertNotNull(encapsulation);
         assertNotNull(encapsulation.getCipherText());

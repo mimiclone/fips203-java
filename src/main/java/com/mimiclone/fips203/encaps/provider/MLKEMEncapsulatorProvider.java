@@ -6,15 +6,18 @@ import com.mimiclone.fips203.encaps.EncapsulationException;
 import com.mimiclone.fips203.encaps.Encapsulator;
 import com.mimiclone.fips203.encaps.mlkem.MLKEMEncapsulator;
 import com.mimiclone.fips203.key.provider.MLKEMPublicKey;
+import com.mimiclone.fips203.key.provider.MLKEMSecretKey;
+import com.mimiclone.secure.SecureArena;
+import com.mimiclone.secure.Wipe;
 
 import javax.crypto.KEM;
 import javax.crypto.KEMSpi;
 import javax.crypto.SecretKey;
-import javax.crypto.spec.SecretKeySpec;
+import java.lang.foreign.MemorySegment;
 import java.security.ProviderException;
 import java.security.SecureRandom;
 
-import static com.mimiclone.CryptoUtils.zero;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 
 /**
  * JCA {@link KEMSpi.EncapsulatorSpi} for ML-KEM (FIPS 203 Algorithm 20, ML-KEM.Encaps).
@@ -62,25 +65,28 @@ public final class MLKEMEncapsulatorProvider implements KEMSpi.EncapsulatorSpi {
 
         // FIPS203:Algorithm20:Line1 -> m, 32 random bytes
         byte[] m = new byte[32];
-        byte[] sharedSecret = null;
         Encapsulation encapsulation = null;
-        try {
-            random.nextBytes(m);
-            encapsulation = encapsulator.encapsulate(publicKey, m);
-            sharedSecret = encapsulation.getSharedSecretKey().getBytes();
-            SecretKey key = new SecretKeySpec(sharedSecret, from, to - from, algorithm);
+        try (SecureArena arena = SecureArena.ofConfined()) {
+            MemorySegment mSegment;
+            try {
+                random.nextBytes(m);
+                mSegment = arena.allocateFrom(JAVA_BYTE, m);
+            } finally {
+                Wipe.wipe(m);
+            }
+            encapsulation = encapsulator.encapsulate(publicKey, mSegment);
+
+            // The requested range of the shared secret, copied native to native into the returned key
+            SecretKey key = MLKEMSecretKey.create(algorithm,
+                    encapsulation.getSharedSecretKey().asReadOnlySegment().asSlice(from, to - from));
             return new KEM.Encapsulated(key, encapsulation.getCipherText().getBytes(), null);
         } catch (EncapsulationException | FIPS203Exception e) {
             // FIPS203Exception: the public key was destroyed after the encapsulator was created
             throw new ProviderException("ML-KEM encapsulation failed: " + e.getMessage());
         } finally {
-            // ZERO: m, the shared secret copy and the library's shared secret key
-            zero(m);
-            if (sharedSecret != null) {
-                zero(sharedSecret);
-            }
+            // The library's shared secret key: the returned SecretKey holds its own copy of the range
             if (encapsulation != null) {
-                encapsulation.getSharedSecretKey().destroy();
+                encapsulation.close();
             }
         }
     }

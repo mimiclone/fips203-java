@@ -9,16 +9,19 @@ import com.mimiclone.fips203.encrypt.Encryptor;
 import com.mimiclone.fips203.hash.Hash;
 import com.mimiclone.fips203.hash.HashException;
 import com.mimiclone.fips203.hash.mlkem.MLKEMHash;
-import com.mimiclone.fips203.sample.mlkem.MLKEMSampler;
 import com.mimiclone.fips203.sample.Sampler;
 import com.mimiclone.fips203.sample.SamplerException;
-import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
+import com.mimiclone.fips203.sample.mlkem.MLKEMSampler;
 import com.mimiclone.fips203.transform.Transformer;
 import com.mimiclone.fips203.transform.TransformerException;
+import com.mimiclone.fips203.transform.mlkem.MLKEMTransformer;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
-import java.nio.ByteBuffer;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+
+import static com.mimiclone.fips203.poly.Polynomials.*;
 
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public class KPKEEncryptor implements Encryptor {
@@ -44,119 +47,128 @@ public class KPKEEncryptor implements Encryptor {
     }
 
     /**
-     * Implements Algorithm 14  (K-PKE.Encrypt) of the FIPS203 Standard.
-     * @param ekPKE An array of {@code 384*k+32} bytes representing the encryption key.
-     * @param message An array of 32 bytes representing the message to encrypt.
-     * @param random An array of 32 bytes representing the entropy into the system.
-     * @return A {@code 32(du*k + dv)} byte array representing the cipherText.
+     * Implements Algorithm 14 (K-PKE.Encrypt) of the FIPS203 Standard.
+     *
+     * @param ekPKE      {@code 384k + 32} bytes: the encryption key
+     * @param message    32 bytes: the message m
+     * @param random     32 bytes: the randomness r
+     * @param cipherText {@code 32(du*k + dv)} bytes, written with the ciphertext c
+     * @param scratch    where the intermediate polynomials are allocated
      * @throws EncryptionException if an argument is null or the wrong length, or a lower-level component fails
      */
     @Override
-    public byte[] encrypt(byte[] ekPKE, byte[] message, byte[] random) throws EncryptionException {
+    public void encrypt(MemorySegment ekPKE, MemorySegment message, MemorySegment random, MemorySegment cipherText,
+                        SegmentAllocator scratch) throws EncryptionException {
+
+        int k = parameterSet.getK();
 
         // Validate inputs (lengths are public)
-        if (ekPKE == null || ekPKE.length != 384 * parameterSet.getK() + 32) {
-            throw new EncryptionException("Encryption key must be %d bytes".formatted(384 * parameterSet.getK() + 32));
+        if (!hasBytes(ekPKE, 384L * k + 32)) {
+            throw new EncryptionException("Encryption key must be %d bytes".formatted(384 * k + 32));
         }
-        if (message == null || message.length != 32) {
+        if (!hasBytes(message, 32)) {
             throw new EncryptionException("Message must be 32 bytes");
         }
-        if (random == null || random.length != 32) {
+        if (!hasBytes(random, 32)) {
             throw new EncryptionException("Randomness must be 32 bytes");
+        }
+        if (!hasBytes(cipherText, parameterSet.getCiphertextLength())) {
+            throw new EncryptionException("CipherText must be %d bytes".formatted(parameterSet.getCiphertextLength()));
+        }
+        if (cipherText.isReadOnly()) {
+            throw new EncryptionException("CipherText must not be read-only");
+        }
+        if (scratch == null) {
+            throw new EncryptionException("Scratch allocator must not be null");
         }
 
         try {
-            return encryptValidated(ekPKE, message, random);
+            encryptValidated(ekPKE, message, random, cipherText, scratch);
         } catch (CodecException | HashException | SamplerException | TransformerException e) {
             throw new EncryptionException(e.getMessage());
         }
     }
 
-    private byte[] encryptValidated(byte[] ekPKE, byte[] message, byte[] random) {
+    private void encryptValidated(MemorySegment ekPKE, MemorySegment message, MemorySegment random,
+                                  MemorySegment cipherText, SegmentAllocator scratch) {
 
-        int n = 0;
+        int k = parameterSet.getK();
+        int du = parameterSet.getDu();
+        int dv = parameterSet.getDv();
+        byte n = 0;
 
-        // Create a byte buffer to wrap the passed in ekPKE
-        ByteBuffer ekPKEBuffer = ByteBuffer.wrap(ekPKE);
-
-        // Allocate tHat
-        int[][] tHat = new int[parameterSet.getK()][];
-
-        // Iterate over the 384-byte chunks of tHat and perform a byte decode on each chunk
-        // When this operation is complete there will be 32-bytes remaining in the buffer
-        // which are the seed rho.
-        for (int i = 0; i < parameterSet.getK(); i++) {
-
-            // Split off a 384-byte chunk of ekPKE
-            byte[] ekPKEChunk = new byte[384];
-            ekPKEBuffer.get(ekPKEChunk);
-
-            // Fill tHat
-            tHat[i] = codec.byteDecode(12, ekPKEChunk);
-
+        // Lines 2-3: tHat <- ByteDecode_12(ekPKE[0 : 384k]), rho <- ekPKE[384k : 384k + 32] (public)
+        MemorySegment tHat = allocate(scratch, k);
+        for (int i = 0; i < k; i++) {
+            codec.byteDecode(12, ekPKE.asSlice(384L * i, 384), element(tHat, i));
         }
+        MemorySegment rho = ekPKE.asSlice(384L * k, 32);
 
-        // Split off rho
-        byte[] rho = new byte[32];
-        ekPKEBuffer.get(rho);
-
-        // Regenerate aHatMatrix
-        int[][][] aHatMatrix = new int[parameterSet.getK()][parameterSet.getK()][];
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            for (int j = 0; j < parameterSet.getK(); j++) {
-                aHatMatrix[i][j] = sampler.sampleNTT(rho, (byte) j, (byte) i);
+        // Lines 4-8: A-hat[i][j] <- SampleNTT(rho || j || i) (public)
+        MemorySegment aHat = allocate(scratch, k * k);
+        for (int i = 0; i < k; i++) {
+            for (int j = 0; j < k; j++) {
+                sampler.sampleNTT(rho, (byte) j, (byte) i, entry(aHat, k, i, j));
             }
         }
 
-        // Generate y
-        int[][] y = new int[parameterSet.getK()][];
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            y[i] = sampler.samplePolyCBDEta1(hash.prfEta1(random, (byte) n));
-            n++;
+        // Lines 9-12: y[i] <- SamplePolyCBD_eta1(PRF_eta1(r, N))
+        MemorySegment prfEta1 = scratch.allocate(64L * parameterSet.getEta1());
+        MemorySegment y = allocate(scratch, k);
+        for (int i = 0; i < k; i++) {
+            hash.prfEta1(random, n++, prfEta1);
+            sampler.samplePolyCBDEta1(prfEta1, element(y, i));
         }
 
-        // Generate e1
-        int[][] e1 = new int[parameterSet.getK()][];
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            e1[i] = sampler.samplePolyCBDEta2(hash.prfEta2(random, (byte) n));
-            n++;
+        // Lines 13-16: e1[i] <- SamplePolyCBD_eta2(PRF_eta2(r, N))
+        MemorySegment prfEta2 = scratch.allocate(64L * parameterSet.getEta2());
+        MemorySegment e1 = allocate(scratch, k);
+        for (int i = 0; i < k; i++) {
+            hash.prfEta2(random, n++, prfEta2);
+            sampler.samplePolyCBDEta2(prfEta2, element(e1, i));
         }
 
-        // Sample e2
-        int[] e2 = sampler.samplePolyCBDEta2(hash.prfEta2(random, (byte) n));
+        // Line 17: e2 <- SamplePolyCBD_eta2(PRF_eta2(r, N))
+        MemorySegment e2 = allocate(scratch, 1);
+        hash.prfEta2(random, n, prfEta2);
+        sampler.samplePolyCBDEta2(prfEta2, e2);
 
-        // Generate yHat
-        int[][] yHat = new int[parameterSet.getK()][];
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            yHat[i] = ntt.transform(y[i]);
+        // Line 18: yHat <- NTT(y), in place (y itself is not needed again)
+        for (int i = 0; i < k; i++) {
+            ntt.transform(element(y, i));
+        }
+        MemorySegment yHat = y;
+
+        // Line 19: u <- NTT^-1(A-hat^T o yHat) + e1
+        MemorySegment u = allocate(scratch, k);
+        ntt.matrixVectorMultiply(aHat, yHat, true, u);
+        for (int i = 0; i < k; i++) {
+            MemorySegment ui = element(u, i);
+            ntt.inverse(ui);
+            ntt.add(ui, element(e1, i), ui);
         }
 
-        // Generate u
-        int[][] u = new int[parameterSet.getK()][];
-        int[][] matrixOp = ntt.matrixMultiply(ntt.matrixTranspose(aHatMatrix), yHat);
-        for (int i = 0; i < parameterSet.getK(); i++) {
-            u[i] = ntt.inverse(matrixOp[i]);
+        // Line 20: mu <- Decompress_1(ByteDecode_1(m))
+        MemorySegment mu = allocate(scratch, 1);
+        codec.byteDecode(1, message, mu);
+        codec.decompress(1, mu);
+
+        // Line 21: v <- NTT^-1(tHat^T o yHat) + e2 + mu
+        MemorySegment v = allocate(scratch, 1);
+        ntt.dotProduct(tHat, yHat, v);
+        ntt.inverse(v);
+        ntt.add(v, e2, v);
+        ntt.add(v, mu, v);
+
+        // Line 22: c1 <- ByteEncode_du(Compress_du(u))
+        for (int i = 0; i < k; i++) {
+            MemorySegment ui = element(u, i);
+            codec.compress(du, ui);
+            codec.byteEncode(du, ui, cipherText.asSlice(32L * du * i, 32L * du));
         }
-        u = ntt.matrixAdd(u, e1);
 
-        // Generate mu
-        int[] decodedMessage = codec.byteDecode(1, message);
-        int[] mu = codec.decompress(1, decodedMessage);
-
-        // Generate v
-        int[] v = ntt.arrayAdd(ntt.arrayAdd(ntt.inverse(ntt.vectorTransposeMultiply(tHat, yHat)), e2), mu);
-
-        // Generate result
-        int resultLength = 32 * (parameterSet.getDu() * parameterSet.getK() + parameterSet.getDv());
-        ByteBuffer resultBuffer = ByteBuffer.allocate(resultLength);
-
-        for (int[] ints : u) {
-            resultBuffer.put(codec.byteEncode(parameterSet.getDu(), codec.compress(parameterSet.getDu(), ints)));
-        }
-        resultBuffer.put(codec.byteEncode(parameterSet.getDv(), codec.compress(parameterSet.getDv(), v)));
-
-        return resultBuffer.array().clone();
-
+        // Line 23: c2 <- ByteEncode_dv(Compress_dv(v))
+        codec.compress(dv, v);
+        codec.byteEncode(dv, v, cipherText.asSlice(32L * du * k, 32L * dv));
     }
-
 }

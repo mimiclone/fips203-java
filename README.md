@@ -1,13 +1,13 @@
 # fips203-java
-Java-based implementation of the final NIST FIPS-203 Standard (Module-Lattice Key Encapsulation Mechanism)
-which was released on August 13, 2024 https://csrc.nist.gov/pubs/fips/203/final
+Java-based implementation of the final NIST FIPS-203 Standard (Module-Lattice Key Encapsulation Mechanism) which was released on August 13, 2024 https://csrc.nist.gov/pubs/fips/203/final
 
 ## WARNING: This implementation has not been certified by any NIST-certified testing lab.
-While this implementation conforms with the algorithm specifications and passes tests with NIST-provided test vectors,
-it has not been certified by any NIST certified testing lab and should not be used in production systems or by government
-agencies that have a legal requirement to comply with the standard.
+While this implementation conforms with the algorithm specifications and passes tests with NIST-provided test vectors, it has not been certified by any NIST-certified testing lab and should not be used in production systems or by government agencies that have a *legal requirement to comply with the NIST FIPS203 standard*.
 
 Code is provided under the MIT License and is made available *as is*, without any warranty express or implied.
+
+## Requirements
+Version 2.0.0 and later require **JDK 25 or newer**. Version 1.1.x remains available for JDK 21.
 
 ## Motivation
 We wanted our apps to have the highest level of end-to-end messaging encryption, and at the time this was first published, there weren't any other Java libraries that implemented the new key exchange mechanism from the final standard.
@@ -18,16 +18,14 @@ We have made it available for others who may be in the same boat, or are just in
 
 ## Usage
 
-The ML-KEM (Module Lattice Key Encapsulation Mechanism) is meant to replace existing DHKEM (Diffie-Hellman Key Exchange Mechanism) to ensure that this exchange is resistant to attacks from quantum computers.  At some point, the major providers of
-internet security will implement this mechanism at the transport-level, making all internet traffic secure by default.
-However, we expect this to take a while, so in the meantime libraries like this one can be used at the application level
-to provide the same level of security.
+The ML-KEM (Module Lattice Key Encapsulation Mechanism) is meant to replace existing DHKEM (Diffie-Hellman Key Exchange Mechanism) to ensure that this exchange is resistant to attacks from quantum computers.  At some point, the major providers of internet security will implement this mechanism at the transport-level, making all internet traffic secure by default. However, we expect this to take a while, so in the meantime libraries like this one can be used at the application level to provide the same level of security.
 
 The fundamental idea is that two parties (by convention referred to as Alice and Bob) want to exchange data securely.
 Symmetric Ciphers (such as AES-256) are much faster than Asymmetric Ciphers (those with a private and public keypair), 
-but require that both parties have a shared secret key.  ML-KEM provides a way for Alice and Bob to use asymmetric key
+but require that both parties have a shared secret key.  ML-KEM provides a way for Alice and Bob to use an asymmetric key
 pair to securely exchange a shared key for a strong Symmetric Cipher.  Effectively, we are using slow asymmetric encryption
-to bootstrap fast symmetric encryption between two parties.
+to bootstrap fast symmetric encryption between two parties.  In the case of ML-KEM, the "public key" is called an
+Encapsulation Key, and the "private key" is called a Decapsulation Key.
 
 It works like this:
 1. Alice indicates to Bob through some insecure mechanism (a Slack message, a phone call, etc.) that she would like to exchange messages securely
@@ -95,6 +93,9 @@ a matching `DecapsulationKey` to derive the same shared secret.
     
 ```
 
+`getBytes()` copies the key onto the Java heap, where the garbage collector may leave further copies behind. To use
+the shared secret without ever putting it on the heap, see [Secure Memory](#secure-memory) below.
+
 ### Decapsulation
 Call the `decapsulate()` method from the interface and pass in a DecapsulationKey and CipherText.  The DecapsulationKey
 must match the EncapsulationKey that was used to generate the CipherText.  In almost all cases this CipherText will
@@ -123,6 +124,8 @@ be received over a network as raw bytes and will need to be wrapped in an MLKEMC
     // TODO: Your code to encrypt or decrypt something with the key (using AES-256 or compatible symmetric cypher)
     
 ```
+
+As with encapsulation, [Secure Memory](#secure-memory) shows how to do this without a heap copy of the key.
 
 ### Key Checks
 If you are receiving an `EncapsulationKey` or `DecapsulationKey` from an external source, you can create these objects
@@ -172,10 +175,101 @@ Note that `encapsulate()` and `decapsulate()` always run the FIPS 203 Section 7.
 `EncapsulationException` / `DecapsulationException` if they fail, so explicit key checks are only needed when you want to
 validate a key before using it.
 
+## Secure Memory
+
+Starting with version 2.0.0, the library keeps every secret value in native memory (allocated with the Java 25
+Foreign Function & Memory API) that it overwrites with zeros before freeing. Secrets never live in ordinary Java
+objects, so the garbage collector can never move them and leave stale copies behind. Wiping a `byte[]`, by contrast,
+only clears its current location: the collector may already have copied it elsewhere in the heap.
+
+This covers decapsulation keys, shared secrets, the key generation seed and every intermediate value of key generation,
+encapsulation and decapsulation (including the Keccak sponge state). Each operation keeps its intermediates in a single
+native workspace that is wiped and freed before the operation returns, whether it succeeds or throws.
+
+What this does and does not guarantee:
+
+| Guaranteed | Not guaranteed (outside what a Java library can control) |
+|---|---|
+| Secrets are never stored in Java heap objects on the library's own code paths | Values briefly held in CPU registers and in stack slots used by JIT-compiled code |
+| Secret memory is zeroed before it is freed, on every path, including exceptions | The internal state of `SecureRandom`, and the short-lived array it must fill (which the library wipes at once) |
+| Using a key after `destroy()` throws an exception; it never reads freed memory | Swapping to disk and core dumps |
+| No restricted FFM methods are used, so no `--enable-native-access` flag is needed | Copies you make yourself with `getBytes()` or `getEncoded()` |
+
+The test suite checks the first row end to end: it runs every operation with known secrets, takes a heap dump that
+includes unreachable objects, and confirms none of the secrets appear in it.
+
+### Using secrets without heap copies
+
+Everything in the [Usage](#usage) section still works. These additions let you keep secrets off the heap in your own
+code too:
+
+```java
+    import com.mimiclone.fips203.message.mlkem.MLKEMCipherText;
+    import java.lang.foreign.Arena;
+    import java.lang.foreign.MemorySegment;
+
+    // Keys, key pairs and encapsulations are AutoCloseable: close() destroys the secret
+    try (KeyPair keyPair = fips203.generateKeyPair();
+         Encapsulation encapsulation = fips203.encapsulate(keyPair.getEncapsulationKey());
+         SharedSecretKey sharedSecretKey = fips203.decapsulate(keyPair.getDecapsulationKey(),
+                                                               encapsulation.getCipherText())) {
+
+        // Read the key in place (no copy). The view stops working when the key is destroyed.
+        MemorySegment view = sharedSecretKey.asReadOnlySegment();
+
+        // Or copy it into memory you control (also no heap copy)
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment copy = arena.allocate(sharedSecretKey.length());
+            sharedSecretKey.copyTo(copy);
+            // ...
+        }
+    }
+
+    // Keys and ciphertexts can be created from segments as well as byte arrays
+    CipherText cipherText = MLKEMCipherText.create(cipherTextSegment);
+    KeyPair imported = MLKEMKeyPair.fromSegments(encapsKeySegment, decapsKeySegment);
+```
+
+### Keeping secrets in your own arena
+
+`SecureArena` (in `com.mimiclone.secure`) is an `Arena` that wipes everything it allocated before freeing it. The
+`FIPS203` methods that take one place the secret key they return in that arena, so closing the arena wipes and frees
+it:
+
+```java
+    import com.mimiclone.secure.SecureArena;
+
+    try (SecureArena arena = SecureArena.ofConfined()) {
+        SharedSecretKey sharedSecretKey = fips203.decapsulate(decapsulationKey, cipherText, arena);
+        // ... use sharedSecretKey ...
+    }   // wiped and freed here
+
+    // Also: fips203.generateKeyPair(arena) and fips203.encapsulate(encapsulationKey, arena)
+```
+
+With a confined arena, the key can only be used from the arena's thread. Use `SecureArena.ofShared()` for keys that
+several threads use.
+
+### Stored seeds
+
+FIPS 203 Section 7.1 allows a key pair to be stored as its 64-byte seed `d || z` and expanded again when needed (the
+same "seed" form RFC 9935 uses for private keys). `fips203.generateKeyPair(seedSegment)` performs that expansion. The
+seed is as sensitive as the decapsulation key.
+
+### Behaviour changes in 2.0.0
+
+- `getBytes()` (and `copyTo()`) on a destroyed decapsulation key or shared secret throws `FIPS203Exception`. Version
+  1.x returned an all-zero array. Decapsulating with, or checking, a destroyed key now fails with the operation's
+  exception.
+- `MLKEMSharedSecretKey.create(byte[])` copies the array (1.x kept a reference to it).
+- The JCA `KEM` returns `MLKEMSecretKey` (backed by native memory) instead of `SecretKeySpec`.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list, including removed internal packages.
+
 ## Using ML-KEM Through the JCA
 
 The library also includes a standard JCA security provider (`MimicloneSecurityProvider`, named `"Mimiclone"`) offering
-`KeyPairGenerator`, `KEM` and `KeyFactory` services for ML-KEM. It works on JDK 21 and later. The services are registered
+`KeyPairGenerator`, `KEM` and `KeyFactory` services for ML-KEM. It works on JDK 25 and later. The services are registered
 under the same names as the JDK's own ML-KEM implementation: `ML-KEM` (defaulting to ML-KEM-768), `ML-KEM-512`,
 `ML-KEM-768` and `ML-KEM-1024`, plus each parameter set's object identifier. Keys and ciphertexts are fully
 interchangeable with the JDK's built-in ML-KEM (`SunJCE`) and any other RFC 9935 implementation.
@@ -230,32 +324,41 @@ also accepts raw key bytes through `MLKEMRawKeySpec`:
 Every imported key is validated: the Section 7.2 checks for public keys, the Section 7.3 checks for expanded private keys,
 and seed/expanded-key consistency for the `both` form. The JCA key classes (`MLKEMPublicKey`, `MLKEMPrivateKey`) also
 implement this library's `EncapsulationKey` / `DecapsulationKey`, so they can be passed straight to the `FIPS203` API
-above. `MLKEMPrivateKey.destroy()` zeroes the key material, after which the key can no longer be used.
+above.
+
+`MLKEMPrivateKey` keeps its key material in wiped native memory, like the rest of the library; `destroy()` wipes and
+frees it, after which the key can no longer be used. The `KEM` returns its secret keys as `MLKEMSecretKey`, which is
+also backed by native memory. The JCA's own API requires byte arrays in a few places: `getEncoded()` on keys,
+`KeySpec`s, and the raw key bytes in `MLKEMRawKeySpec`. Ciphers call `getEncoded()` when they are initialised, so pass a
+`KEM` key straight to `Cipher.init` and destroy it once the cipher is set up.
 
 # NOTES
 
-This implementation also includes a partial implementation of the FIPS 202 specification,
-specifically the SHAKE128 and SHAKE256 XOF (eXtended Output Functions).  The FIPS 202 standard defined
-the SHA3 family of six functions, which includes four standard hashes (SHA3-224, SHA3-256, SHA3-384 and SHA3-512) and
-two extendable-output-functions(XOFs) called SHAKE128 and SHAKE256.  For some reason, nearly every security provider that
-implemented FIPS 202 exposed the four standard hashes, but did not expose the XOF functions.  From digging in comments
-in the JDK source this appears to have been an issue of a mismatch between the way the Java Security MessageDigest
-was designed and the way these XOFs were supposed to work.
+This implementation includes its own implementation of the four FIPS 202 functions that FIPS 203 uses:
+SHA3-256 (the hash function H), SHA3-512 (G), SHAKE256 (J and PRF) and SHAKE128 (the XOF used to sample the matrix).
+They are built on a `Sponge` interface (`com.mimiclone.fips203.sponge`), implemented by `KeccakSponge`
+(`com.mimiclone.fips203.sponge.keccak`), and exist only to support ML-KEM; they are not intended as a
+general-purpose FIPS 202 library. (Versions 1.x shipped a separate, larger `com.mimiclone.fips202` package.
+It was removed in 2.0.0.)
 
-To make this implementation work without having to register the module as a JCA Security Provider
-and abuse a stream cipher as if it were an XOF, we have simply implemented the two algorithms we
-need in the manner required by FIPS 203.  We have very intentionally *not* implemented these
-algorithms in compliance with the FIPS 202 standard, which requires they operate on bit strings
-instead of bytes because the standard is over a decade old and needed to be compatible with
-a lot of other schemes.  FIPS 203, however, makes use of these functions *as if* they only
-operate on byte arrays, and in fact *requires* the use of an XOF wrapper to hide the fact
-that SHAKE128 and SHAKE256 operate on bit strings.  So for our purposes, we have simply cut
-out all the shenanigans and implemented SHAKE128 and SHAKE256 to operate directly on bytes.
-This makes the implementation significantly cleaner, simpler and easier to understand, but
-also guarantees that this code cannot be certified to adhere to the standard in its current form.
+There are two reasons for not using the JDK's built-in SHA3. First, the JDK does not expose SHAKE128 or SHAKE256
+through a public API. Second, several of ML-KEM's hash inputs are secret (for example the seed d and the message m),
+and a `MessageDigest` keeps its internal state where this library cannot wipe it. With its own implementation, the
+library controls every copy of the sponge state. The state is kept in native memory (never on the Java heap, where
+the garbage collector could copy it) and is wiped as soon as each hash is finished.
 
-Also, please note that until very recently, the JDK did not support direct control of memory in such a way that
-secure erasure can actually be performed.  There is now (starting with JDK 25) an FFM module in an LTS release that can be used to guarantee memory is securely erased, but it is not currently used by this implementation.  Be aware that passing around raw `byte[]` strings (while still a common practice in Java applications), means that the garbage collector can retain copies of secret key material even if you call `destroy()` or overwrite arrays.  We will at some point update this library to use the recent FFM module, but that will set a requirement of JDK 25 to compile the library.
+These functions are intentionally byte-oriented. FIPS 202 defines SHA3 and SHAKE over bit strings, but FIPS 203
+only ever applies them to whole bytes, so this implementation works directly on bytes, with the domain-separation
+bits and padding folded into a single padding byte. That keeps the code small and easy to follow. It is tested
+against the byte-aligned NIST ACVP SHA3-256, SHA3-512, SHAKE128 and SHAKE256 vectors (including the Monte Carlo
+tests) and against the JDK's own SHA3 implementation. As with the rest of this library, it has not been through
+formal certification.
+
+Until JDK 22, the JDK did not offer the direct control of memory that secure erasure needs. Passing secrets around
+in `byte[]` arrays (still common practice in Java) means the garbage collector can keep copies of key material even
+after you call `destroy()` or overwrite the arrays. Version 2.0.0 of this library uses the Foreign Function & Memory
+API, final since JDK 22 and part of the JDK 25 LTS release, to keep secrets in native memory that is wiped before it is
+freed; see [Secure Memory](#secure-memory). That is why version 2.0.0 requires JDK 25.
 
 # Resources
 

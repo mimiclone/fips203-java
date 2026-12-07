@@ -1,11 +1,7 @@
 package com.mimiclone.fips203.key.encode.mlkem;
 
 import com.mimiclone.fips203.ParameterSet;
-import com.mimiclone.fips203.key.encode.DecodedPrivateKey;
-import com.mimiclone.fips203.key.encode.DecodedPublicKey;
-import com.mimiclone.fips203.key.encode.KeyEncoder;
-import com.mimiclone.fips203.key.encode.KeyEncodingException;
-import com.mimiclone.fips203.key.encode.PrivateKeyFormat;
+import com.mimiclone.fips203.key.encode.*;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
@@ -304,7 +300,7 @@ public final class MLKEMKeyEncoder implements KeyEncoder {
                 both.expectEnd();
                 decoded = new DecodedPrivateKey(parameterSet, PrivateKeyFormat.BOTH, seedBytes, expanded);
             } else {
-                throw new KeyEncodingException("Unrecognised ML-KEM private key format");
+                throw new KeyEncodingException("Unrecognized ML-KEM private key format");
             }
             choice.expectEnd();
             seedBytes = null; // ownership passed to the result

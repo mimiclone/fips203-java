@@ -1,7 +1,6 @@
 package com.mimiclone.fips203.key.check.mlkem;
 
 import com.mimiclone.ConstantTime;
-import com.mimiclone.CryptoUtils;
 import com.mimiclone.fips203.FIPS203Exception;
 import com.mimiclone.fips203.ParameterSet;
 import com.mimiclone.fips203.decaps.DecapsulationException;
@@ -20,15 +19,18 @@ import com.mimiclone.fips203.key.check.KeyPairChecker;
 import com.mimiclone.fips203.validate.InputValidationException;
 import com.mimiclone.fips203.validate.InputValidator;
 import com.mimiclone.fips203.validate.mlkem.MLKEMInputValidator;
+import com.mimiclone.secure.SecureArena;
+import com.mimiclone.secure.Wipe;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
+import java.lang.foreign.MemorySegment;
 import java.security.SecureRandom;
+
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class MLKEMKeyPairChecker implements KeyPairChecker {
-
-    private final ParameterSet parameterSet;
 
     private final SecureRandom secureRandom;
 
@@ -47,7 +49,6 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
         }
         try {
             return new MLKEMKeyPairChecker(
-                    parameterSet,
                     secureRandom,
                     MLKEMEncapsulator.create(parameterSet),
                     MLKEMDecapsulator.create(parameterSet),
@@ -77,14 +78,22 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
         // CHECK -> Decapsulation Key
         checkDecapsulationKey(keyPair.getDecapsulationKey());
 
-        // Generate 32 bytes of securely random entropy (call `m` in the spec)
-        byte[] freshEntropy = new byte[32];
-        secureRandom.nextBytes(freshEntropy);
+        // Generate 32 bytes of securely random entropy (called `m` in the spec), in wiped native memory
+        byte[] randomBytes = new byte[32];
+        SecureArena arena = SecureArena.ofConfined();
+        MemorySegment freshEntropy;
+        try {
+            secureRandom.nextBytes(randomBytes);
+            freshEntropy = arena.allocateFrom(JAVA_BYTE, randomBytes);
+        } catch (RuntimeException e) {
+            arena.close();
+            throw e;
+        } finally {
+            Wipe.wipe(randomBytes);
+        }
 
         Encapsulation encapsulation = null;
         SharedSecretKey sharedSecretKey = null;
-        byte[] encapsulatedSecret = null;
-        byte[] decapsulatedSecret = null;
         boolean isMatchingFailure;
 
         try {
@@ -95,9 +104,12 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
             // Perform the decapsulation
             sharedSecretKey = decapsulator.decapsulate(keyPair.getDecapsulationKey(), encapsulation.getCipherText());
 
-            // CHECK -> Input matches Output (constant time: both values are shared secrets)
-            encapsulatedSecret = encapsulation.getSharedSecretKey().getBytes();
-            decapsulatedSecret = sharedSecretKey.getBytes();
+            // CHECK -> Input matches Output (constant time: both values are shared secrets), compared as copies in
+            // the same wiped native memory as the entropy
+            MemorySegment encapsulatedSecret = arena.allocate(encapsulation.getSharedSecretKey().length());
+            MemorySegment decapsulatedSecret = arena.allocate(sharedSecretKey.length());
+            encapsulation.getSharedSecretKey().copyTo(encapsulatedSecret);
+            sharedSecretKey.copyTo(decapsulatedSecret);
             isMatchingFailure = !ConstantTime.areEqual(encapsulatedSecret, decapsulatedSecret);
 
         } catch (EncapsulationException | DecapsulationException | FIPS203Exception e) {
@@ -106,13 +118,7 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
         } finally {
             // ZERO -> Temporary values, whatever the outcome
             // (The ciphertext is public. The previous code zeroed a fresh getBytes() copy of it, which did nothing.)
-            CryptoUtils.zero(freshEntropy);
-            if (encapsulatedSecret != null) {
-                CryptoUtils.zero(encapsulatedSecret);
-            }
-            if (decapsulatedSecret != null) {
-                CryptoUtils.zero(decapsulatedSecret);
-            }
+            arena.close();
             if (encapsulation != null) {
                 encapsulation.getSharedSecretKey().destroy();
             }
@@ -142,7 +148,7 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
         }
 
         try {
-            validator.checkEncapsulationKey(encapsulationKey.getBytes());
+            validator.checkEncapsulationKey(MemorySegment.ofArray(encapsulationKey.getBytes()));
         } catch (InputValidationException e) {
             throw new KeyPairCheckException(e.getMessage());
         }
@@ -162,14 +168,14 @@ public final class MLKEMKeyPairChecker implements KeyPairChecker {
             throw new KeyPairCheckException("Decapsulation Key must not be null");
         }
 
-        // Local copy of the secret key, zeroed after the check
-        byte[] decapsKeyBytes = decapsulationKey.getBytes();
-        try {
-            validator.checkDecapsulationKey(decapsKeyBytes);
-        } catch (InputValidationException e) {
+        // Check a copy of the secret key held in wiped native memory
+        try (SecureArena arena = SecureArena.ofConfined()) {
+            MemorySegment decapsKey = arena.allocate(decapsulationKey.length());
+            decapsulationKey.copyTo(decapsKey);
+            validator.checkDecapsulationKey(decapsKey);
+        } catch (InputValidationException | FIPS203Exception e) {
+            // FIPS203Exception: the key has been destroyed
             throw new KeyPairCheckException(e.getMessage());
-        } finally {
-            CryptoUtils.zero(decapsKeyBytes);
         }
 
     }

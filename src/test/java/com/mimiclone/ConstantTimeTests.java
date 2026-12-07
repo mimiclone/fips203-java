@@ -3,11 +3,11 @@ package com.mimiclone;
 import com.mimiclone.fips203.FIPS203Exception;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class ConstantTimeTests {
 
@@ -84,5 +84,59 @@ public class ConstantTimeTests {
         aliased = zero.clone();
         ConstantTime.select(0, aliased, set, aliased);
         assertArrayEquals(zero, aliased);
+    }
+    // --- MemorySegment overloads: same behavior as the byte[] forms ---
+
+    @Test
+    public void segmentComparisonMatchesArrayComparison() {
+        try (Arena arena = Arena.ofConfined()) {
+            byte[] a = pattern(1568);
+            MemorySegment sa = arena.allocateFrom(JAVA_BYTE, a);
+            assertEquals(0, ConstantTime.notEqualMask(sa, arena.allocateFrom(JAVA_BYTE, a)));
+            assertTrue(ConstantTime.areEqual(sa, arena.allocateFrom(JAVA_BYTE, a)));
+            assertEquals(0, ConstantTime.notEqualMask(arena.allocate(0), arena.allocate(0)));
+
+            for (int i = 0; i < 64; i++) {
+                for (int bit = 0; bit < 8; bit++) {
+                    byte[] b = a.clone();
+                    b[i] ^= (byte) (1 << bit);
+                    MemorySegment sb = arena.allocateFrom(JAVA_BYTE, b);
+                    assertEquals(-1, ConstantTime.notEqualMask(sa, sb), "byte " + i + " bit " + bit);
+                    assertFalse(ConstantTime.areEqual(sa, sb));
+                }
+            }
+        }
+    }
+
+    @Test
+    public void segmentSelectChoosesByMask() {
+        try (Arena arena = Arena.ofConfined()) {
+            byte[] zero = pattern(32);
+            byte[] set = pattern(32);
+            for (int i = 0; i < set.length; i++) {
+                set[i] ^= (byte) 0xA5;
+            }
+            MemorySegment sZero = arena.allocateFrom(JAVA_BYTE, zero);
+            MemorySegment sSet = arena.allocateFrom(JAVA_BYTE, set);
+            MemorySegment out = arena.allocate(32);
+
+            ConstantTime.select(0, sZero, sSet, out);
+            assertArrayEquals(zero, out.toArray(JAVA_BYTE));
+            ConstantTime.select(-1, sZero, sSet, out);
+            assertArrayEquals(set, out.toArray(JAVA_BYTE));
+
+            // out aliasing an input
+            ConstantTime.select(-1, sZero, sSet, sZero);
+            assertArrayEquals(set, sZero.toArray(JAVA_BYTE));
+        }
+    }
+
+    @Test
+    public void segmentLengthMismatchIsRejected() {
+        try (Arena arena = Arena.ofConfined()) {
+            assertThrows(FIPS203Exception.class, () -> ConstantTime.notEqualMask(arena.allocate(4), arena.allocate(5)));
+            assertThrows(FIPS203Exception.class,
+                    () -> ConstantTime.select(0, arena.allocate(4), arena.allocate(4), arena.allocate(5)));
+        }
     }
 }

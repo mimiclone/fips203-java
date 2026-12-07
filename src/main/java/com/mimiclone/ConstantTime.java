@@ -2,6 +2,10 @@ package com.mimiclone;
 
 import com.mimiclone.fips203.FIPS203Exception;
 
+import java.lang.foreign.MemorySegment;
+
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+
 /**
  * Branch-free helpers for comparing and selecting secret-dependent data.
  * <p>
@@ -10,6 +14,8 @@ import com.mimiclone.fips203.FIPS203Exception;
  * ML-KEM. Results are given as an {@code int} mask (all ones or all zeros) rather than a
  * {@code boolean}, so callers can pass the comparison result straight into {@link #select} without
  * a conditional jump.
+ * <p>
+ * Each method has a {@code byte[]} form and a {@link MemorySegment} form with the same behavior.
  * <p>
  * The JVM gives no formal constant-time guarantee. These methods use only XOR, OR, AND, negation and
  * arithmetic shifts on {@code int} values, which HotSpot compiles to straight-line code. Do not
@@ -78,6 +84,57 @@ public final class ConstantTime {
 
         for (int i = 0; i < out.length; i++) {
             out[i] = (byte) (ifZero[i] ^ (mask & (ifZero[i] ^ ifSet[i])));
+        }
+    }
+    /**
+     * Compares two segments of equal length without data-dependent branching.
+     *
+     * @return {@code 0} if the segments are equal, or {@code -1} (all bits set) if they differ
+     * @throws FIPS203Exception if the lengths differ (lengths are public in ML-KEM)
+     * @see #notEqualMask(byte[], byte[])
+     */
+    public static int notEqualMask(MemorySegment a, MemorySegment b) {
+
+        if (a.byteSize() != b.byteSize()) {
+            throw new FIPS203Exception("Constant-time comparison requires equal-length segments");
+        }
+
+        int diff = 0;
+        for (long i = 0; i < a.byteSize(); i++) {
+            diff |= a.get(JAVA_BYTE, i) ^ b.get(JAVA_BYTE, i);
+        }
+
+        diff &= 0xFF;
+        return (diff | -diff) >> 31;
+    }
+
+    /**
+     * Constant-time equality of two segments, for callers whose result is not secret.
+     *
+     * @return {@code true} if the segments are equal
+     * @see #areEqual(byte[], byte[])
+     */
+    public static boolean areEqual(MemorySegment a, MemorySegment b) {
+        return notEqualMask(a, b) == 0;
+    }
+
+    /**
+     * Selects between two equal-length segments without branching:
+     * {@code out[i] = (mask == 0) ? ifZero[i] : ifSet[i]}. {@code out} may be the same segment as either input.
+     *
+     * @throws FIPS203Exception if the segment lengths differ
+     * @see #select(int, byte[], byte[], byte[])
+     */
+    public static void select(int mask, MemorySegment ifZero, MemorySegment ifSet, MemorySegment out) {
+
+        if (ifZero.byteSize() != ifSet.byteSize() || out.byteSize() != ifZero.byteSize()) {
+            throw new FIPS203Exception("Constant-time select requires equal-length segments");
+        }
+
+        for (long i = 0; i < out.byteSize(); i++) {
+            byte z = ifZero.get(JAVA_BYTE, i);
+            byte s = ifSet.get(JAVA_BYTE, i);
+            out.set(JAVA_BYTE, i, (byte) (z ^ (mask & (z ^ s))));
         }
     }
 }

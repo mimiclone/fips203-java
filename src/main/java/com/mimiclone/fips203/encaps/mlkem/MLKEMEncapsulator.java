@@ -1,5 +1,6 @@
 package com.mimiclone.fips203.encaps.mlkem;
 
+import com.mimiclone.fips203.FIPS203Exception;
 import com.mimiclone.fips203.ParameterSet;
 import com.mimiclone.fips203.encaps.Encapsulation;
 import com.mimiclone.fips203.encaps.EncapsulationException;
@@ -10,20 +11,35 @@ import com.mimiclone.fips203.hash.Hash;
 import com.mimiclone.fips203.hash.HashException;
 import com.mimiclone.fips203.hash.mlkem.MLKEMHash;
 import com.mimiclone.fips203.key.EncapsulationKey;
+import com.mimiclone.fips203.key.mlkem.MLKEMSharedSecretKey;
+import com.mimiclone.fips203.message.mlkem.MLKEMCipherText;
+import com.mimiclone.secure.SecureArena;
+import com.mimiclone.secure.Workspace;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 
-import java.nio.ByteBuffer;
+import java.lang.foreign.MemorySegment;
 
+import static com.mimiclone.fips203.poly.Polynomials.hasBytes;
+import static com.mimiclone.fips203.poly.Polynomials.operationWorkspaceBytes;
+
+/**
+ * ML-KEM encapsulation (FIPS 203 Algorithm 17).
+ * <p>
+ * The secret intermediates (H(ek), the pair (K, r) and everything K-PKE.Encrypt derives from r) live in one
+ * {@link Workspace} that is wiped and freed before {@link #encapsulate} returns.
+ */
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public class MLKEMEncapsulator implements com.mimiclone.fips203.encaps.Encapsulator {
 
+    private final ParameterSet parameterSet;
     private final Hash hash;
     private final Encryptor encryptor;
 
     public static MLKEMEncapsulator create(ParameterSet parameterSet) throws EncapsulationException {
         try {
             return new MLKEMEncapsulator(
+                    parameterSet,
                     MLKEMHash.create(parameterSet),
                     KPKEEncryptor.create(parameterSet)
             );
@@ -39,53 +55,51 @@ public class MLKEMEncapsulator implements com.mimiclone.fips203.encaps.Encapsula
      *
      * @param ek The encapsulation key
      * @param entropy 32 bytes of randomness (m)
+     * @param keyArena where to allocate the shared secret key, or null for memory the key owns
      * @return The shared secret key and ciphertext
      * @throws EncapsulationException if an argument is null or the wrong length, or a lower-level component fails
      */
     @Override
-    public Encapsulation encapsulate(EncapsulationKey ek, byte[] entropy) throws EncapsulationException {
+    public Encapsulation encapsulate(EncapsulationKey ek, MemorySegment entropy, SecureArena keyArena)
+            throws EncapsulationException {
 
         // Validate inputs (lengths are public)
         if (ek == null) {
             throw new EncapsulationException("Encapsulation Key must not be null");
         }
-        if (entropy == null || entropy.length != 32) {
+        if (!hasBytes(entropy, 32)) {
             throw new EncapsulationException("Entropy must be 32 bytes");
         }
 
-        try {
-            return encapsulateValidated(ek, entropy);
-        } catch (HashException | EncryptionException e) {
+        try (Workspace workspace = Workspace.open(operationWorkspaceBytes(parameterSet.getK()))) {
+            return encapsulateValidated(ek, entropy, workspace, keyArena);
+        } catch (HashException | EncryptionException | FIPS203Exception e) {
+            // FIPS203Exception: keyArena was closed
             throw new EncapsulationException(e.getMessage());
         }
     }
 
-    private Encapsulation encapsulateValidated(EncapsulationKey ek, byte[] entropy) {
+    private Encapsulation encapsulateValidated(EncapsulationKey ek, MemorySegment m, Workspace workspace,
+                                               SecureArena keyArena) {
 
-        // Derive encapsulation key hash
-        byte[] ekHash = hash.hHash(ek.getBytes());
+        // ek and the ciphertext are public, so they can stay on the heap
+        MemorySegment ekBytes = MemorySegment.ofArray(ek.getBytes());
+        byte[] cipherText = new byte[parameterSet.getCiphertextLength()];
 
-        // Concatenate entropy and encapsulation key hash
-        byte[] entropyAndKeyHash = ByteBuffer.allocate(64).put(entropy).put(ekHash).array();
+        // Line 1: (K, r) <- G(m || H(ek))
+        MemorySegment ekHash = workspace.allocate(32);
+        hash.hHash(ekBytes, ekHash);
+        MemorySegment sharedSecretAndRandom = workspace.allocate(64);
+        hash.gHash(sharedSecretAndRandom, m, ekHash);
 
-        // Generate the shared secret and randomness
-        byte[] sharedSecretAndRandom = hash.gHash(entropyAndKeyHash);
+        // Line 2: c <- K-PKE.Encrypt(ek, m, r)
+        encryptor.encrypt(ekBytes, m, sharedSecretAndRandom.asSlice(32, 32), MemorySegment.ofArray(cipherText), workspace);
 
-        // Split out the shared secret and randomness
-        ByteBuffer sharedSecretAndRandomBuffer = ByteBuffer.wrap(sharedSecretAndRandom);
-
-        // Split out shared secret
-        byte[] sharedSecretBytes = new byte[32];
-        sharedSecretAndRandomBuffer.get(sharedSecretBytes);
-
-        // Split out random
-        byte[] random = new byte[32];
-        sharedSecretAndRandomBuffer.get(random);
-
-        // Generate cipherText bytes
-        byte[] cipherTextBytes = encryptor.encrypt(ek.getBytes(), entropy, random);
-
-        return MLKEMEncapsulation.build(sharedSecretBytes, cipherTextBytes);
+        // Line 3: return (K, c). The shared secret key copies K into its own native memory.
+        MemorySegment k = sharedSecretAndRandom.asSlice(0, 32);
+        return new MLKEMEncapsulation(
+                keyArena == null ? MLKEMSharedSecretKey.create(k) : MLKEMSharedSecretKey.create(k, keyArena),
+                MLKEMCipherText.create(cipherText));
     }
 
 }

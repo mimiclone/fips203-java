@@ -12,14 +12,13 @@ import lombok.RequiredArgsConstructor;
  * range with two masked corrections, with no data-dependent branch and no hardware division.
  * <p>
  * The estimate {@code floor(a * floor(2^32 / q) / 2^32)} can be off by one in either direction:
- * too low for large positive {@code a}, and too high for large negative {@code a}. So the raw
- * remainder can be anywhere in {@code [-q, 2q)}. The previous implementation only corrected the
- * {@code >= q} side. For a small number of inputs in {@code [-q^2, 0)} it returned -1, -2 or -3.
- * The inverse NTT and base-case multiplication (negative gammas) do produce such inputs,
- * but a later reduction always normalized the stray values.
+ * too low for large positive {@code a}, and too high for large negative {@code a}. So the raw remainder can be anywhere
+ * in {@code [-q, 2q)}. The previous implementation only corrected the {@code >= q} side. For a small number of inputs
+ * in {@code [-q^2, 0)} it returned -1, -2 or -3. The inverse NTT and base-case multiplication (negative gammas) do
+ * produce such inputs, but a later reduction always normalized the stray values.
  * <p>
- * This implementation is exact for every {@code a} with {@code |a| <= 2^26}, which comfortably covers
- * every product of two values in {@code (-q, q)}. The unit tests check that whole range exhaustively.
+ * This implementation is exact for every {@code a} with {@code |a| <= 2^26}, which comfortably covers every product of
+ * two values in {@code (-q, q)}. The unit tests check that whole range exhaustively.
  */
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class BarrettReducer implements Reducer {
